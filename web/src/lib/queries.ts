@@ -23,6 +23,7 @@ export const listActions = unstable_cache(
 
     const eq = (col: string, v: string | undefined) => {
       const val = activeFilter(v);
+
       if (val) {
         params.push(val);
         conds.push(`${col} = $${params.length}`);
@@ -36,6 +37,7 @@ export const listActions = unstable_cache(
     eq("outlet_type", f.outlet_type);
 
     const q = f.q?.trim();
+
     if (q) {
       const like = `%${q}%`;
       params.push(like, like, like);
@@ -43,10 +45,12 @@ export const listActions = unstable_cache(
         `(establishment ILIKE $${params.length - 2} OR brand ILIKE $${params.length - 1} OR area ILIKE $${params.length})`,
       );
     }
+
     if (f.from) {
       params.push(f.from);
       conds.push(`action_date >= $${params.length}`);
     }
+
     if (f.to) {
       params.push(f.to);
       conds.push(`action_date <= $${params.length}`);
@@ -56,12 +60,14 @@ export const listActions = unstable_cache(
     const filterParams = [...params];
     const limit = Math.min(Math.max(opts.limit, 1), 200);
     const offset = Math.max(Math.floor(opts.offset), 0);
+
     const text = `SELECT actions.*, COUNT(*) OVER()::int AS total_count FROM actions ${where}
       ORDER BY action_date DESC, id DESC LIMIT $${filterParams.length + 1} OFFSET $${filterParams.length + 2}`;
 
     const rows = (await sql(text, [...filterParams, limit, offset])) as Array<
       Record<string, unknown>
     >;
+
     const total = rows[0]
       ? toInt(rows[0].total_count)
       : offset
@@ -74,6 +80,7 @@ export const listActions = unstable_cache(
             )[0]?.total_count,
           )
         : 0;
+
     return {
       total,
       actions: rows as unknown as ActionRow[],
@@ -86,10 +93,12 @@ export const listActions = unstable_cache(
 async function dims(col: string, limit?: number): Promise<DimCount[]> {
   const query = `SELECT COALESCE(NULLIF(${col}, ''), 'unknown') AS k, COUNT(*)::int AS n
      FROM actions GROUP BY k ORDER BY n DESC${limit ? " LIMIT $1" : ""}`;
+
   const rows = (await sql(
     query,
     limit ? [limit] : [],
   )) as Array<Record<string, unknown>>;
+
   return rows.map((r) => ({
     key: String(r.k),
     n: toInt(r.n),

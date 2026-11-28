@@ -27,6 +27,7 @@ export function SearchInput({
 
   const onChange = (value: string) => {
     setQ(value);
+
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => {
       router.replace(buildHref({ ...filters, q: value.trim() || undefined }));

@@ -32,11 +32,13 @@ export const STATUS_CONFIG: Record<string, { label: string; tone: string }> = {
 
 export function actionTypeLabel(v: string | null): string {
   if (!v) return "Action Logged";
+
   return ACTION_TYPE_LABELS[v] ?? humanize(v);
 }
 
 export function outletTypeLabel(v: string | null): string {
   if (!v) return "Establishment";
+
   return OUTLET_TYPE_LABELS[v] ?? humanize(v);
 }
 
@@ -47,7 +49,9 @@ export function humanize(s: string): string {
 export function formatDate(s: string | null | undefined): string {
   if (!s) return "—";
   const d = new Date(s);
+
   if (Number.isNaN(d.getTime())) return s;
+
   return d.toLocaleDateString("en-IN", {
     day: "numeric",
     month: "short",
@@ -58,7 +62,9 @@ export function formatDate(s: string | null | undefined): string {
 export function formatDateTime(s: string | null | undefined): string {
   if (!s) return "—";
   const d = new Date(s);
+
   if (Number.isNaN(d.getTime())) return s;
+
   return d.toLocaleString("en-IN", {
     day: "numeric",
     month: "short",
@@ -70,12 +76,15 @@ export function formatDateTime(s: string | null | undefined): string {
 
 export function formatNumber(n: number | undefined | null): string {
   if (n == null) return "0";
+
   return new Intl.NumberFormat("en-IN").format(n);
 }
 
 // Scores are percentages (0–100), set by the extractor from the source article.
 export function complianceTone(score: number): string {
   if (score >= 75) return "text-status-reopened";
+
   if (score >= 50) return "text-status-notice";
+
   return "text-status-suspended";
 }

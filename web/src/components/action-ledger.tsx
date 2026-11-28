@@ -46,10 +46,12 @@ export function ActionLedger({ actions }: { actions: ActionRow[] }) {
       {actions.map((a) => {
         const loc = [a.area, a.city].filter(Boolean).join(", ");
         const violations = a.violations ?? [];
+
         const status = STATUS_CONFIG[a.status] ?? {
           label: humanize(a.status),
           tone: "text-muted-foreground",
         };
+
         const comp =
           a.compliance_score != null ? complianceTone(a.compliance_score) : null;
 

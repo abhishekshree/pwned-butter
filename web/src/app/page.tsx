@@ -30,6 +30,7 @@ function single(v: string | string[] | undefined): string | undefined {
 
 function pageNumber(v: string | undefined): number {
   if (!v || !/^\d+$/.test(v)) return 1;
+
   return Math.min(Math.max(Number(v), 1), MAX_PAGE);
 }
 
@@ -44,6 +45,7 @@ export default async function Home({
 
   // "statewide" is the explicit all-places value; buildHref keeps it in the URL.
   const cityParam = p("city");
+
   const filters: Filters = {
     brand: p("brand"),
     city: cityParam ?? "Mumbai",
@@ -51,11 +53,13 @@ export default async function Home({
     action_type: p("action_type"),
     q: p("q"),
   };
+
   const href = buildHref(filters);
   const hasFilters = href !== "/";
 
   let stats;
   let data: { total: number; actions: import("@/lib/types").ActionRow[] };
+
   try {
     [stats, data] = await Promise.all([
       getStats(),
@@ -69,6 +73,7 @@ export default async function Home({
     ]);
   } catch (error) {
     console.error("Dashboard query failed", error);
+
     return (
       <main
         id="main"

@@ -6,7 +6,9 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "lint:oxlint": "oxlint",
+    "lint:fix": "oxlint --fix && eslint --fix"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.2.1",
@@ -20,12 +22,14 @@
     "tailwind-merge": "^3.7.1"
   },
   "devDependencies": {
+    "@oxlint/plugins": "1.95.0",
     "@tailwindcss/postcss": "^4.3.5",
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "eslint": "^9.39.5",
     "eslint-config-next": "16.4.6",
+    "oxlint": "1.95.0",
     "tailwindcss": "^4.3.5",
     "typescript": "^6.0.3"
   }

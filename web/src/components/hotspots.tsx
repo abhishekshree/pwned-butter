@@ -32,6 +32,7 @@ export function Hotspots({
         </Link>
         {cities.map((c) => {
           const active = filters.city === c.key;
+
           return (
             <Link
               key={c.key}

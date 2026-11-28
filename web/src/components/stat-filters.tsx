@@ -34,6 +34,7 @@ export function StatFilters({
         {TILES.map((tile) => {
           const active =
             tile.status === undefined ? !filters.status : filters.status === tile.status;
+
           const n = tile.status === undefined ? total : (counts.get(tile.status) ?? 0);
 
           return (
