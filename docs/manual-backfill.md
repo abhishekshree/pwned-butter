@@ -1,15 +1,10 @@
 # Manual backfill runbook (opencode-driven)
 
-The `backfill` binary was removed. When the daily scrape leaves a gap
-(LLM outage, quota exhaustion, dead fallback), backfill it with this
-procedure: research the missed window with parallel agents, review the
-insert table, then write it in one idempotent transaction. No secrets
-are needed until the final write step.
+The `backfill` binary was removed. When the daily scrape leaves a gap (LLM outage, quota exhaustion, dead fallback), backfill it with this procedure: research the missed window with parallel agents, review the insert table, then write it in one idempotent transaction. No secrets are needed until the final write step.
 
 ## 0. Confirm the gap
 
-Daily runs stay green while inserting zero, so check the numbers, not
-the checkmarks:
+Daily runs stay green while inserting zero, so check the numbers, not the checkmarks:
 
 ```sql
 SELECT id, started_at, status, articles_seen, articles_new,
@@ -18,12 +13,7 @@ FROM fetch_runs ORDER BY id DESC LIMIT 10;
 SELECT COUNT(*), MAX(action_date), MAX(created_at) FROM actions;
 ```
 
-Runs with `articles_seen > 0 AND actions_upserted = 0` day after day =
-outage gap. The per-run Job Summary on the Actions page shows the same
-`run ok: seen=X new=Y upserted=Z llm_calls=C triage_failures=T extraction_failures=E rejected=R`
-line; the three failure counters (`triage_failures`, `extraction_failures`,
-`rejected`) distinguish a clean empty run from a degraded one. Full stderr
-is downloadable without admin rights:
+Runs with `articles_seen > 0 AND actions_upserted = 0` day after day = outage gap. The per-run Job Summary on the Actions page shows the same `run ok: seen=X new=Y upserted=Z llm_calls=C triage_failures=T extraction_failures=E rejected=R` line; the three failure counters (`triage_failures`, `extraction_failures`, `rejected`) distinguish a clean empty run from a degraded one. Full stderr is downloadable without admin rights:
 
 ```bash
 J=$(gh api repos/abhishekshree/pwned-butter/actions/runs/<RUN_ID>/jobs --jq '.jobs[0].id')
@@ -32,49 +22,25 @@ gh api repos/abhishekshree/pwned-butter/actions/jobs/$J/logs > /tmp/run.log
 
 ## 1. Scope the window
 
-Cover from the last good `action_date` through yesterday. Prefer
-re-reports dated inside the window over guessing older action dates;
-the `(source_url, establishment, action_date)` key plus the ±5-day
-`actions_no_dupe_events` exclusion make re-runs safe.
+Cover from the last good `action_date` through yesterday. Prefer re-reports dated inside the window over guessing older action dates; the `(source_url, establishment, action_date)` key plus the ±5-day `actions_no_dupe_events` exclusion make re-runs safe.
 
 ## 2. Fan out research agents
 
-Split the window into 3–4 story clusters (by drive/event, not by date)
-and run one agent per cluster in parallel. Every agent gets the same
-extraction contract:
+Split the window into 3–4 story clusters (by drive/event, not by date) and run one agent per cluster in parallel. Every agent gets the same extraction contract:
 
-- One record per **named retail food outlet** with a concrete action
-  (restaurant, hotel, café, cloud kitchen, bakery, sweet shop, dhaba,
-  mess, canteen, quick-commerce food store).
-- **Skip**: manufacturers, processing plants, warehouses, wholesale/B2B,
-  dairy plants, farms, pharma, cosmetics, non-Maharashtra, unnamed
-  outlets, pending replies, plans, profiles.
-- Fields: `establishment, area, city, brand, operator,
-  outlet_type, action_type, action_date, violations[≤5], details
-  (one sentence), platforms, source_url, source_publisher,
-  source_headline, published_at`. `outlet_type` / `action_type` use the
-  exact lowercase codes from `src/models.rs`.
-- **Omit, don't guess**: unknown area/violations stay empty. Never mix
-  facts across incidents. Corroborate specifics across same-incident
-  coverage (roundups need 2+ outlets reporting the same drive).
-- Return: JSON array + skip list with reasons + per-record confidence
-  (high/medium). Seed each agent with 2–3 known article URLs plus
-  headline searches for the rest.
+- One record per **named retail food outlet** with a concrete action (restaurant, hotel, café, cloud kitchen, bakery, sweet shop, dhaba, mess, canteen, quick-commerce food store).
+- **Skip**: manufacturers, processing plants, warehouses, wholesale/B2B, dairy plants, farms, pharma, cosmetics, non-Maharashtra, unnamed outlets, pending replies, plans, profiles.
+- Fields: `establishment, area, city, brand, operator, outlet_type, action_type, action_date, violations[≤5], details (one sentence), platforms, source_url, source_publisher, source_headline, published_at`. `outlet_type` / `action_type` use the exact lowercase codes from `src/models.rs`.
+- **Omit, don't guess**: unknown area/violations stay empty. Never mix facts across incidents. Corroborate specifics across same-incident coverage (roundups need 2+ outlets reporting the same drive).
+- Return: JSON array + skip list with reasons + per-record confidence (high/medium). Seed each agent with 2–3 known article URLs plus headline searches for the rest.
 
 ## 3. Merge and dedupe
 
-- Merge cross-cluster duplicates, keeping the richest fields
-  (re-reported drives appear in several outlets' coverage).
+- Merge cross-cluster duplicates, keeping the richest fields (re-reported drives appear in several outlets' coverage).
 - Collapse same-outlet re-reports within ±5 days into one row.
-- Apply the live quality gate by hand: thresholds come from
-  `src/ingest/rules.toml`, enforcement lives in `src/domain/types.rs` — city
-  required, details ≥ 20 chars, establishment ≤ 9 words, not the
-  regulator, not a product, not quote-led.
-- Thin rows (named + suspended + city, no outlet-level violations) pass
-  the gate's letter but not its spirit — flag them, default to cutting.
-- Watch for namesakes in different cities (e.g. two Radhakrishna
-  Hotels): the DB dedupes on name + window, so only one survives
-  unless the names are disambiguated.
+- Apply the live quality gate by hand: thresholds come from `src/ingest/rules.toml`, enforcement lives in `src/domain/types.rs` — city required, details ≥ 20 chars, establishment ≤ 9 words, not the regulator, not a product, not quote-led.
+- Thin rows (named + suspended + city, no outlet-level violations) pass the gate's letter but not its spirit — flag them, default to cutting.
+- Watch for namesakes in different cities (e.g. two Radhakrishna Hotels): the DB dedupes on name + window, so only one survives unless the names are disambiguated.
 
 ## 4. Generate the SQL
 
@@ -96,13 +62,11 @@ ON CONFLICT (source_url, establishment, action_date) DO NOTHING;
 COMMIT;
 ```
 
-Rules: escape `'` as `''`; empty arrays as `'{}'`; NULLs for
-unreported optional fields; `published_at` as `YYYY-MM-DD`.
+Rules: escape `'` as `''`; empty arrays as `'{}'`; NULLs for unreported optional fields; `published_at` as `YYYY-MM-DD`.
 
 ## 5. Execute (needs DB access — this is the only step that does)
 
-`neonctl` with an authenticated account reaches the `fda` database;
-no secret handling required:
+`neonctl` with an authenticated account reaches the `fda` database; no secret handling required:
 
 ```bash
 export DATABASE_URL=$(neonctl connection-string \
@@ -169,8 +133,7 @@ if __name__ == "__main__":
     raise SystemExit(main())
 ```
 
-Expected output looks like:
-`before=73 after=135 inserted=62 exact_dupes=0 same_event=[...]`.
+Expected output looks like: `before=73 after=135 inserted=62 exact_dupes=0 same_event=[...]`.
 
 ## 6. Verify
 
@@ -182,16 +145,7 @@ Then open the dashboard and confirm the new cards render.
 
 ## Gotchas learned the hard way
 
-- Green runs mean nothing: always read `actions_upserted` and the failure
-  counters (`triage_failures`, `extraction_failures`, `rejected`) in the
-  run-summary line, never the checkmark. The pipeline still has no
-  zero-streak alert — an empty run with a low failure count can still be
-  degraded, so check all three counters.
-- The LLM is Groq-only. The OpenRouter fallback was removed after it 404'd
-  under zero-retention accounts.
-- Groq free-tier models get delisted without warning. Re-verify
-  `GROQ_MODEL` and `GROQ_FALLBACKS` against
-  `https://console.groq.com/docs/models` before relying on them.
-- Thin rows and cross-city namesakes are the two judgment calls that
-  recur; when unsure, keep the row and let the exclusion constraint
-  decide — it reports what it skips.
+- Green runs mean nothing: always read `actions_upserted` and the failure counters (`triage_failures`, `extraction_failures`, `rejected`) in the run-summary line, never the checkmark. The pipeline still has no zero-streak alert — an empty run with a low failure count can still be degraded, so check all three counters.
+- The LLM is Groq-only. The OpenRouter fallback was removed after it 404'd under zero-retention accounts.
+- Groq free-tier models get delisted without warning. Re-verify `GROQ_MODEL` and `GROQ_FALLBACKS` against `https://console.groq.com/docs/models` before relying on them.
+- Thin rows and cross-city namesakes are the two judgment calls that recur; when unsure, keep the row and let the exclusion constraint decide — it reports what it skips.

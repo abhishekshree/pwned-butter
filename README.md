@@ -5,27 +5,15 @@
 ![License: MIT](https://img.shields.io/github/license/abhishekshree/pwned-butter)
 ![Language: Rust](https://img.shields.io/github/languages/top/abhishekshree/pwned-butter)
 
-Is the Mumbai butter real? A live tracker of Maharashtra FDA food-safety
-enforcement: licence suspensions, stop-business orders, seals, seizures and
-re-openings at restaurants, hotels, dhabas and dark stores.
+Is the Mumbai butter real? A live tracker of Maharashtra FDA food-safety enforcement: licence suspensions, stop-business orders, seals, seizures and re-openings at restaurants, hotels, dhabas and dark stores.
 
-The FDA publishes no machine-readable list, so a scheduled job builds the
-records daily from Google News RSS. Groq's Qwen model pulls structured entries
-out of the articles and stores each one in Postgres with a link to its source.
+The FDA publishes no machine-readable list, so a scheduled job builds the records daily from Google News RSS. Groq's Qwen model pulls structured entries out of the articles and stores each one in Postgres with a link to its source.
 
 ## How it works
 
-Every day at 06:00 UTC a GitHub Action runs a Rust job that reads targeted
-Google News RSS searches over an overlapping 72-hour window, prioritises
-explicit enforcement reports, extracts the article text, and has Qwen
-turn it into structured records (establishment, action, date). A second LLM
-pass groups records describing the same real-world event (re-reports by other
-outlets with name variants) and keeps one. Records are upserted into Neon,
-deduplicated on source article, establishment, event window and name heuristics.
-Each run is logged, so the pipeline stays auditable.
+Every day at 06:00 UTC a GitHub Action runs a Rust job that reads targeted Google News RSS searches over an overlapping 72-hour window, prioritises explicit enforcement reports, extracts the article text, and has Qwen turn it into structured records (establishment, action, date). Records are upserted into Neon, deduplicated on source article, establishment, event window and name heuristics. Each run is logged, so the pipeline stays auditable.
 
-The Next.js dashboard reads straight from Neon over HTTP. Every filter
-combination is a shareable URL, e.g. `/?brand=Domino's&city=Mumbai&status=suspended`.
+The Next.js dashboard reads straight from Neon over HTTP. Every filter combination is a shareable URL, e.g. `/?brand=Domino's&city=Mumbai&status=suspended`.
 
 ## Run locally
 
@@ -46,9 +34,7 @@ cargo run --bin migrate
 cargo run --bin local_scrape
 ```
 
-The LLM is Groq. Set `GROQ_API_KEY`; `GROQ_MODEL` and `GROQ_FALLBACKS`
-override the defaults. Groq gets plain JSON output because it rejects
-top-level array schemas.
+The LLM is Groq. Set `GROQ_API_KEY`; `GROQ_MODEL` and `GROQ_FALLBACKS` override the defaults. Groq gets plain JSON output because it rejects top-level array schemas.
 
 Tests (what CI runs) via [cargo-nextest](https://nexte.st):
 
@@ -58,12 +44,9 @@ cargo nextest run
 
 ## Caveats
 
-- Suspension is not cancellation. Outlets often reopen after re-inspection,
-  tracked as a separate `reopened` record.
-- Some publishers block automated fetchers, so article text is not always
-  available; enrichment then falls back to headline and RSS data.
-- This is a news-based compilation, not an official FDA register. Every record
-  links to its source article.
+- Suspension is not cancellation. Outlets often reopen after re-inspection, tracked as a separate `reopened` record.
+- Some publishers block automated fetchers, so article text is not always available; enrichment then falls back to headline and RSS data.
+- This is a news-based compilation, not an official FDA register. Every record links to its source article.
 
 ## License
 
