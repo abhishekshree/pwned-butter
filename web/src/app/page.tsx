@@ -25,7 +25,7 @@ const PAGE_SIZE = 20;
 const MAX_PAGE = 10_000;
 
 function single(v: string | string[] | undefined): string | undefined {
-  return typeof v === "string" ? v : undefined;
+  return Array.isArray(v) ? undefined : v;
 }
 
 function pageNumber(v: string | undefined): number {

@@ -15,7 +15,7 @@ export function buildHref(
   const params = new URLSearchParams();
 
   const set = (k: keyof Filters) => {
-    const v = activeFilter(filters[k] as string | undefined);
+    const v = activeFilter(filters[k]);
 
     if (v) params.set(k, v);
   };

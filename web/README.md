@@ -15,10 +15,16 @@ Open http://localhost:3000. The page is server-rendered and URL-driven: every fi
 ## Checks
 
 ```bash
-pnpm lint
+pnpm lint          # eslint-config-next: Next/React conventions
+pnpm lint:oxlint   # vendored anti-slop rules: TypeScript evidence patterns
 pnpm exec tsc --noEmit
 pnpm build
 ```
+
+`pnpm lint:fix` runs both linters with autofix. The anti-slop plugin is
+vendored under `tools/oxlint/anti-slop/` and configured in `oxlint.config.mts`;
+its provenance and update notes are in that directory's `UPSTREAM.md`. It is
+deliberately a local copy, not a dependency, so rules can be changed here.
 
 ## Notes
 

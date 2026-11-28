@@ -1,4 +1,4 @@
-export const ACTION_TYPE_LABELS: Record<string, string> = {
+export const ACTION_TYPE_LABELS = {
   licence_suspension: "Licence Suspension",
   stop_business: "Stop Business Order",
   improvement_notice: "Improvement Notice",
@@ -6,9 +6,9 @@ export const ACTION_TYPE_LABELS: Record<string, string> = {
   seizure: "Seizure of Goods",
   inspection: "FDA Inspection",
   reopened: "Reopened / Cleared",
-};
+} satisfies Record<string, string>;
 
-export const OUTLET_TYPE_LABELS: Record<string, string> = {
+export const OUTLET_TYPE_LABELS = {
   restaurant: "Restaurant",
   cloud_kitchen: "Cloud Kitchen",
   quick_commerce: "Quick Commerce Dark Store",
@@ -21,25 +21,30 @@ export const OUTLET_TYPE_LABELS: Record<string, string> = {
   dairy: "Dairy & Milk Center",
   street_vendor: "Street Food Vendor",
   other: "Food Establishment",
-};
+} satisfies Record<string, string>;
 
 // Mirrors domain::Status and the status CASE in migrations/0001_init.sql.
-export const STATUS_CONFIG: Record<string, { label: string; tone: string }> = {
+export const STATUS_CONFIG = {
   suspended: { label: "Suspended", tone: "text-status-suspended" },
   reopened: { label: "Reopened", tone: "text-status-reopened" },
   active: { label: "Notice or raid", tone: "text-status-notice" },
-};
+} satisfies Record<string, { label: string; tone: string }>;
+
+/** Narrows an external string before it indexes one of the maps below. */
+export function hasLabel<T extends object>(map: T, key: string): key is keyof T & string {
+  return Object.hasOwn(map, key);
+}
 
 export function actionTypeLabel(v: string | null): string {
   if (!v) return "Action Logged";
 
-  return ACTION_TYPE_LABELS[v] ?? humanize(v);
+  return hasLabel(ACTION_TYPE_LABELS, v) ? ACTION_TYPE_LABELS[v] : humanize(v);
 }
 
 export function outletTypeLabel(v: string | null): string {
   if (!v) return "Establishment";
 
-  return OUTLET_TYPE_LABELS[v] ?? humanize(v);
+  return hasLabel(OUTLET_TYPE_LABELS, v) ? OUTLET_TYPE_LABELS[v] : humanize(v);
 }
 
 export function humanize(s: string): string {

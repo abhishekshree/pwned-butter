@@ -5,6 +5,7 @@ import {
   actionTypeLabel,
   complianceTone,
   formatDate,
+  hasLabel,
   humanize,
   outletTypeLabel,
 } from "@/lib/format";
@@ -47,10 +48,12 @@ export function ActionLedger({ actions }: { actions: ActionRow[] }) {
         const loc = [a.area, a.city].filter(Boolean).join(", ");
         const violations = a.violations ?? [];
 
-        const status = STATUS_CONFIG[a.status] ?? {
-          label: humanize(a.status),
-          tone: "text-muted-foreground",
-        };
+        const status = hasLabel(STATUS_CONFIG, a.status)
+          ? STATUS_CONFIG[a.status]
+          : {
+              label: humanize(a.status),
+              tone: "text-muted-foreground",
+            };
 
         const comp =
           a.compliance_score != null ? complianceTone(a.compliance_score) : null;
