@@ -187,13 +187,11 @@ Then open the dashboard and confirm the new cards render.
   run-summary line, never the checkmark. The pipeline still has no
   zero-streak alert — an empty run with a low failure count can still be
   degraded, so check all three counters.
-- The OpenRouter fallback 404s entirely when the account requires
-  zero data retention (free endpoints offer none). Fix is at
-  `openrouter.ai/settings/privacy`, not in code.
-- Free OpenRouter models get delisted without warning. Re-verify the
-  pinned IDs (`openrouter/free` and fallback
-  `inclusionai/ling-3.2-flash:free` in `src/config.rs`) against
-  `https://openrouter.ai/api/v1/models` before relying on them.
+- The LLM is Groq-only. The OpenRouter fallback was removed after it 404'd
+  under zero-retention accounts.
+- Groq free-tier models get delisted without warning. Re-verify
+  `GROQ_MODEL` and `GROQ_FALLBACKS` against
+  `https://console.groq.com/docs/models` before relying on them.
 - Thin rows and cross-city namesakes are the two judgment calls that
   recur; when unsure, keep the row and let the exclusion constraint
   decide — it reports what it skips.
