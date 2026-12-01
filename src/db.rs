@@ -8,7 +8,7 @@ use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 
 use crate::config::Config;
-use crate::domain::{Candidate, EventKey};
+use crate::domain::{Candidate, CoveredCity, EventKey};
 use crate::report::{RunReport, StoreOutcome};
 
 pub async fn pool(config: &Config) -> AnyResult<PgPool> {
@@ -63,10 +63,12 @@ pub(crate) async fn upsert_actions(pool: &PgPool, rows: &[Candidate]) -> AnyResu
         .into_iter()
         .filter_map(|row| Some((row.try_get(0).ok()?, row.try_get(1).ok()?)))
         .collect();
-        if candidates
-            .iter()
-            .any(|(name, city)| key.matches(&EventKey::from_name(name).with_city(city.as_deref())))
-        {
+        if candidates.iter().any(|(name, city)| {
+            key.matches(&EventKey::new(
+                name,
+                city.as_deref().and_then(CoveredCity::parse),
+            ))
+        }) {
             outcome.skipped += 1;
             continue;
         }

@@ -5,10 +5,10 @@ use std::fs::{self, File};
 use serde_json::json;
 
 use fda_mumbai_tracker::artifacts::write_json;
-use fda_mumbai_tracker::domain::EventKey;
+use fda_mumbai_tracker::domain::{CoveredCity, EventKey};
 
 fn same_event(a: &str, b: &str) -> bool {
-    EventKey::from_name(a).matches(&EventKey::from_name(b))
+    EventKey::new(a, None).matches(&EventKey::new(b, None))
 }
 
 #[test]
@@ -84,13 +84,14 @@ fn same_event_matches() {
 
 #[test]
 fn same_chain_in_different_cities_is_not_the_same_event() {
-    let pune = EventKey::from_name("BigBasket").with_city(Some("Pune"));
-    let nerul = EventKey::from_name("BigBasket").with_city(Some("Navi Mumbai"));
+    let pune = EventKey::new("BigBasket", Some(CoveredCity::Pune));
+    let nerul = EventKey::new("BigBasket", Some(CoveredCity::NaviMumbai));
     assert!(
         !pune.matches(&nerul),
         "BigBasket Pune vs Nerul are different outlets"
     );
-    assert!(pune.matches(&EventKey::from_name("BigBasket").with_city(Some("Pune"))));
+    assert!(pune.matches(&EventKey::new("BigBasket", Some(CoveredCity::Pune))));
     // An unknown city on either side keeps the name-based behaviour.
-    assert!(pune.matches(&EventKey::from_name("BigBasket")));
+    assert!(pune.matches(&EventKey::new("BigBasket", None)));
+    assert!(EventKey::new("BigBasket", None).matches(&nerul));
 }

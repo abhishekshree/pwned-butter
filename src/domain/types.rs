@@ -164,36 +164,34 @@ fn nonempty(v: Option<&str>) -> Option<String> {
 }
 
 /// Outlet identity used to detect the same action across reports.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EventKey {
-    pub establishment: String,
-    /// Known city, when the caller has one. A chain's outlets in different cities
-    /// are different events; without this, BigBasket Nerul matched BigBasket Pune.
-    pub city: Option<String>,
+///
+/// Borrows the name, so a pre-check can build keys straight from DB rows.
+/// `city` is `None` only for rows stored before the column was reliable;
+/// an unknown city on either side falls back to name matching.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EventKey<'a> {
+    pub establishment: &'a str,
+    pub city: Option<CoveredCity>,
 }
 
-impl EventKey {
-    pub fn from_name(name: &str) -> Self {
+impl<'a> EventKey<'a> {
+    pub fn new(establishment: &'a str, city: Option<CoveredCity>) -> Self {
         Self {
-            establishment: name.to_string(),
-            city: None,
+            establishment,
+            city,
         }
     }
 
-    pub fn from_candidate(c: &Candidate) -> Self {
-        Self::from_name(&c.establishment).with_city(Some(c.city.as_str()))
-    }
-
-    pub fn with_city(mut self, city: Option<&str>) -> Self {
-        self.city = city.map(str::to_string);
-        self
+    pub fn from_candidate(c: &'a Candidate) -> Self {
+        Self::new(&c.establishment, Some(c.city))
     }
 
     /// Exact, containment for 6+ char names, or token/acronym match with a 3+ char word in common.
     pub fn matches(&self, other: &Self) -> bool {
-        // Only decisive when both sides know the city; an unknown city falls back to name matching.
-        if let (Some(a), Some(b)) = (&self.city, &other.city)
-            && !a.eq_ignore_ascii_case(b)
+        // A chain's outlets in different known cities are different events.
+        // Comparing the enum keeps "Mumbai" and "Mumbai Suburban" equal.
+        if let Some((a, b)) = self.city.zip(other.city)
+            && a != b
         {
             return false;
         }
@@ -236,7 +234,7 @@ impl EventKey {
                 .collect::<Vec<_>>()
                 .join(" ")
         };
-        let (a, b) = (norm(&self.establishment), norm(&other.establishment));
+        let (a, b) = (norm(self.establishment), norm(other.establishment));
         if a == b {
             return true;
         }
