@@ -81,3 +81,16 @@ fn same_event_matches() {
         assert_eq!(same_event(a, b), expected, "{name}: {a} vs {b}");
     }
 }
+
+#[test]
+fn same_chain_in_different_cities_is_not_the_same_event() {
+    let pune = EventKey::from_name("BigBasket").with_city(Some("Pune"));
+    let nerul = EventKey::from_name("BigBasket").with_city(Some("Navi Mumbai"));
+    assert!(
+        !pune.matches(&nerul),
+        "BigBasket Pune vs Nerul are different outlets"
+    );
+    assert!(pune.matches(&EventKey::from_name("BigBasket").with_city(Some("Pune"))));
+    // An unknown city on either side keeps the name-based behaviour.
+    assert!(pune.matches(&EventKey::from_name("BigBasket")));
+}

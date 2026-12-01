@@ -167,21 +167,36 @@ fn nonempty(v: Option<&str>) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventKey {
     pub establishment: String,
+    /// Known city, when the caller has one. A chain's outlets in different cities
+    /// are different events; without this, BigBasket Nerul matched BigBasket Pune.
+    pub city: Option<String>,
 }
 
 impl EventKey {
     pub fn from_name(name: &str) -> Self {
         Self {
             establishment: name.to_string(),
+            city: None,
         }
     }
 
     pub fn from_candidate(c: &Candidate) -> Self {
-        Self::from_name(&c.establishment)
+        Self::from_name(&c.establishment).with_city(Some(c.city.as_str()))
+    }
+
+    pub fn with_city(mut self, city: Option<&str>) -> Self {
+        self.city = city.map(str::to_string);
+        self
     }
 
     /// Exact, containment for 6+ char names, or token/acronym match with a 3+ char word in common.
     pub fn matches(&self, other: &Self) -> bool {
+        // Only decisive when both sides know the city; an unknown city falls back to name matching.
+        if let (Some(a), Some(b)) = (&self.city, &other.city)
+            && !a.eq_ignore_ascii_case(b)
+        {
+            return false;
+        }
         // Venue words that vary between reports of the same outlet.
         const GENERIC_WORDS: [&str; 7] = [
             "club",

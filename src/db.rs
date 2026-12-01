@@ -51,8 +51,8 @@ pub(crate) async fn upsert_actions(pool: &PgPool, rows: &[Candidate]) -> AnyResu
         // One event per outlet AND action type, so a reopening is not swallowed.
         // ±10 pre-check vs SQL's ±5 daterange: a narrower check misses conflicts and aborts the tx.
         let key = EventKey::from_candidate(r);
-        let candidates: Vec<String> = sqlx::query(
-            "SELECT establishment FROM actions
+        let candidates: Vec<(String, Option<String>)> = sqlx::query(
+            "SELECT establishment, city FROM actions
                  WHERE action_date BETWEEN $1 - 10 AND $1 + 10
                    AND action_type = $2",
         )
@@ -61,11 +61,11 @@ pub(crate) async fn upsert_actions(pool: &PgPool, rows: &[Candidate]) -> AnyResu
         .fetch_all(&mut *tx)
         .await?
         .into_iter()
-        .filter_map(|row| row.try_get(0).ok())
+        .filter_map(|row| Some((row.try_get(0).ok()?, row.try_get(1).ok()?)))
         .collect();
         if candidates
             .iter()
-            .any(|name| key.matches(&EventKey::from_name(name)))
+            .any(|(name, city)| key.matches(&EventKey::from_name(name).with_city(city.as_deref())))
         {
             outcome.skipped += 1;
             continue;

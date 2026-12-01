@@ -53,6 +53,16 @@ queries = [
     "site:x.com \"Tukaram Mundhe\"",
     "site:x.com Mumbai restaurant FDA hygiene",
     "site:x.com Blinkit OR Zepto OR Instamart FDA",
+    # City-first queries: the "Maharashtra FDA" variants above miss local press
+    # that never uses the regulator's full name (e.g. the Nov 26 Mumbai drive).
+    "FDA raid Mumbai restaurant",
+    "FDA licence suspended Mumbai restaurant",
+    "FDA sealed restaurant Mumbai",
+    "FDA action Pune hotel licence suspended",
+    "FDA Thane restaurant licence suspended",
+    "FDA Navi Mumbai food licence suspended",
+    "FDA Maharashtra hotel sealed stock destroyed",
+    "Maharashtra FDA licences suspended restaurants",
 ]
 # RSS ranking signals only — a low-scoring item is never excluded.
 authority_signals = [

@@ -32,6 +32,11 @@ An item qualifies only when ALL FOUR conditions hold:
 Use ONLY the supplied text. Do not open URLs, browse, or use outside
 knowledge. Do not guess an outlet name, city or action. When in doubt, skip.
 
+Each item carries a `published` date (null when unknown). When two items
+describe the same action, keep the one with the latest `published` date and
+drop the earlier duplicate. Do not drop an item merely because it is old: an
+old report of an action the tracker may have missed is still valid.
+
 Output JSON only, no prose, no Markdown. Each object has exactly these two
 camelCase fields:
 - sourceIndex: the integer index of the input item (required)
