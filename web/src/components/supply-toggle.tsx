@@ -1,5 +1,6 @@
 "use client";
 
+import { useOptimistic, useTransition } from "react";
 import { useRouter } from "next/navigation";
 
 import { cn } from "@/lib/utils";
@@ -17,34 +18,39 @@ export function SupplyToggle({
   const router = useRouter();
   const checked = filters.scope === "all";
   const total = counts.quick_commerce + counts.warehouse;
+  const [on, setOn] = useOptimistic(checked);
+  const [pending, startTransition] = useTransition();
 
   return (
     <button
       type="button"
       role="switch"
-      aria-checked={checked}
+      aria-checked={on}
+      aria-busy={pending}
       disabled={total === 0}
-      onClick={() =>
-        router.replace(
-          `${buildHref({
-            ...filters,
-            scope: checked ? "local" : "all",
-          })}#list`,
-        )
-      }
+      onClick={() => {
+        const next = !on;
+        startTransition(() => {
+          setOn(next);
+          router.replace(
+            buildHref({ ...filters, scope: next ? "all" : "local" }),
+            { scroll: false },
+          );
+        });
+      }}
       title="Include quick-commerce dark stores and warehouses"
-      className="inline-flex items-center gap-2 text-xs text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
+      className="inline-flex cursor-pointer items-center gap-2 rounded-sm py-1 -my-1 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
     >
       <span
         className={cn(
           "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full border transition-colors",
-          checked ? "border-primary bg-primary" : "border-border bg-muted",
+          on ? "border-primary bg-primary" : "border-border bg-muted",
         )}
       >
         <span
           className={cn(
             "size-3 rounded-full bg-background shadow-sm transition-transform",
-            checked ? "translate-x-2.5" : "translate-x-0.5",
+            on ? "translate-x-2.5" : "translate-x-0.5",
           )}
         />
       </span>
