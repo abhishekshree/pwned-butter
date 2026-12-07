@@ -21,6 +21,9 @@ export function buildHref(
   set("status");
   set("action_type");
   set("outlet_type");
+  if (filters.scope && filters.scope !== "local") {
+    params.set("scope", filters.scope);
+  }
   set("q");
   set("from");
   set("to");

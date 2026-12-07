@@ -40,6 +40,29 @@ export function outletTypeLabel(v: string | null): string {
   return OUTLET_TYPE_LABELS[v] ?? humanize(v);
 }
 
+export type OutletClass = "local" | "quick_commerce" | "warehouse";
+
+// Mirrors the scope buckets in lib/queries.ts.
+export function outletClass(v: string | null): OutletClass {
+  const key = (v ?? "")
+    .toLowerCase()
+    .replace(/[-_]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (key === "quick commerce" || key === "quick commerce dark store") {
+    return "quick_commerce";
+  }
+  if (key === "warehouse" || key === "cold storage") return "warehouse";
+  return "local";
+}
+
+export function outletClassLabel(v: string | null): string {
+  const c = outletClass(v);
+  if (c === "quick_commerce") return "Quick commerce";
+  if (c === "warehouse") return "Warehouse";
+  return "Local";
+}
+
 export function humanize(s: string): string {
   return s.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }

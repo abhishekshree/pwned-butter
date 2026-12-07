@@ -10,13 +10,14 @@ import {
 import { ActionLedger } from "@/components/action-ledger";
 import { Hotspots } from "@/components/hotspots";
 import { SearchInput } from "@/components/search-input";
+import { SupplyToggle } from "@/components/supply-toggle";
 import { StatFilters } from "@/components/stat-filters";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { buttonVariants } from "@/components/ui/button";
 import { formatDateTime, formatNumber } from "@/lib/format";
 import { buildHref } from "@/lib/href";
-import { getStats, listActions } from "@/lib/queries";
-import type { Filters } from "@/lib/types";
+import { getScopeCounts, getStats, listActions } from "@/lib/queries";
+import type { Filters, OutletScope } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
@@ -31,6 +32,10 @@ function single(v: string | string[] | undefined): string | undefined {
 function pageNumber(v: string | undefined): number {
   if (!v || !/^\d+$/.test(v)) return 1;
   return Math.min(Math.max(Number(v), 1), MAX_PAGE);
+}
+
+function scopeValue(v: string | undefined): OutletScope {
+  return v === "all" ? "all" : "local";
 }
 
 export default async function Home({
@@ -49,6 +54,7 @@ export default async function Home({
     city: cityParam ?? "Mumbai",
     status: p("status"),
     action_type: p("action_type"),
+    scope: scopeValue(p("scope")),
     q: p("q"),
   };
   const href = buildHref(filters);
@@ -56,8 +62,9 @@ export default async function Home({
 
   let stats;
   let data: { total: number; actions: import("@/lib/types").ActionRow[] };
+  let scopeCounts: import("@/lib/types").ScopeCounts;
   try {
-    [stats, data] = await Promise.all([
+    [stats, data, scopeCounts] = await Promise.all([
       getStats(),
       listActions(
         {
@@ -66,6 +73,10 @@ export default async function Home({
         },
         { limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE },
       ),
+      getScopeCounts({
+        ...filters,
+        city: filters.city === "statewide" ? undefined : filters.city,
+      }),
     ]);
   } catch (error) {
     console.error("Dashboard query failed", error);
@@ -92,6 +103,7 @@ export default async function Home({
   const total = data.total;
   const totalPages = Math.ceil(total / PAGE_SIZE) || 1;
   const hasMore = page * PAGE_SIZE < total;
+  const supplyMatches = scopeCounts.quick_commerce + scopeCounts.warehouse;
 
   return (
     <>
@@ -160,11 +172,12 @@ export default async function Home({
           <Hotspots byCity={stats.byCity} filters={filters} />
 
           <section className="space-y-3">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="font-heading text-xl font-semibold tracking-tight text-foreground">
                 Enforcement ledger
               </h2>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                <SupplyToggle filters={filters} counts={scopeCounts} />
                 <p className="text-xs tabular-nums text-muted-foreground">
                   {formatNumber(total)} {total === 1 ? "record" : "records"}
                   {hasFilters ? " found" : ""}
@@ -195,6 +208,19 @@ export default async function Home({
                   <p className="mt-1 text-sm text-muted-foreground">
                     Try a different search or clear the filters.
                   </p>
+                  {filters.scope === "local" && supplyMatches > 0 ? (
+                    <p className="mt-3 text-sm text-muted-foreground">
+                      {formatNumber(supplyMatches)} supply-chain{" "}
+                      {supplyMatches === 1 ? "record matches" : "records match"}{" "}
+                      this search.{" "}
+                      <Link
+                        href={`${buildHref({ ...filters, scope: "all" })}#list`}
+                        className="font-medium text-primary hover:underline"
+                      >
+                        View them
+                      </Link>
+                    </p>
+                  ) : null}
                   {hasFilters ? (
                     <Link
                       href="/"

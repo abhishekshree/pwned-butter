@@ -6,6 +6,8 @@ import {
   complianceTone,
   formatDate,
   humanize,
+  outletClass,
+  outletClassLabel,
   outletTypeLabel,
 } from "@/lib/format";
 import type { ActionRow } from "@/lib/types";
@@ -45,6 +47,7 @@ export function ActionLedger({ actions }: { actions: ActionRow[] }) {
 
       {actions.map((a) => {
         const loc = [a.area, a.city].filter(Boolean).join(", ");
+        const cls = outletClass(a.outlet_type);
         const violations = a.violations ?? [];
         const status = STATUS_CONFIG[a.status] ?? {
           label: humanize(a.status),
@@ -69,8 +72,15 @@ export function ActionLedger({ actions }: { actions: ActionRow[] }) {
               </span>
 
               <span className="min-w-0">
-                <span className="block truncate text-sm font-medium text-foreground">
-                  {a.establishment}
+                <span className="flex min-w-0 items-baseline gap-1.5">
+                  <span className="truncate text-sm font-medium text-foreground">
+                    {a.establishment}
+                  </span>
+                  {cls !== "local" ? (
+                    <span className="shrink-0 text-[10px] font-normal whitespace-nowrap text-muted-foreground">
+                      {outletClassLabel(a.outlet_type)}
+                    </span>
+                  ) : null}
                 </span>
                 {a.brand &&
                 a.brand.toLowerCase() !== a.establishment.toLowerCase() ? (

@@ -2,12 +2,35 @@ import { unstable_cache } from "next/cache";
 
 import { sql } from "./db";
 import { activeFilter } from "./href";
-import type { ActionRow, DimCount, Filters, RunSummary, Stats } from "./types";
+import type {
+  ActionRow,
+  DimCount,
+  Filters,
+  OutletScope,
+  RunSummary,
+  ScopeCounts,
+  Stats,
+} from "./types";
 
 const CACHE = { revalidate: 1800 };
 
 const toInt = (v: unknown): number =>
   typeof v === "string" ? parseInt(v, 10) : Number(v ?? 0);
+
+const OUTLET_KEY =
+  "lower(replace(replace(coalesce(outlet_type, ''), '-', ' '), '_', ' '))";
+const QUICK_COMMERCE_TYPES =
+  "('quick commerce', 'quick commerce dark store')";
+const WAREHOUSE_TYPES = "('warehouse', 'cold storage')";
+const SUPPLY_CHAIN_TYPES =
+  "('quick commerce', 'quick commerce dark store', 'warehouse', 'cold storage')";
+
+function scopeCondition(scope: Filters["scope"]): string | null {
+  if (scope === "local") return `${OUTLET_KEY} NOT IN ${SUPPLY_CHAIN_TYPES}`;
+  if (scope === "quick_commerce") return `${OUTLET_KEY} IN ${QUICK_COMMERCE_TYPES}`;
+  if (scope === "warehouse") return `${OUTLET_KEY} IN ${WAREHOUSE_TYPES}`;
+  return null;
+}
 
 async function queryRows<T extends Record<string, unknown>>(text: string): Promise<T[]> {
   return (await sql(text)) as T[];
@@ -34,6 +57,9 @@ export const listActions = unstable_cache(
     eq("status", f.status);
     eq("action_type", f.action_type);
     eq("outlet_type", f.outlet_type);
+
+    const scope = scopeCondition(f.scope);
+    if (scope) conds.push(scope);
 
     const q = f.q?.trim();
     if (q) {
@@ -80,6 +106,30 @@ export const listActions = unstable_cache(
     };
   },
   ["list-actions", "v3"],
+  CACHE,
+);
+
+const SCOPES: OutletScope[] = [
+  "local",
+  "quick_commerce",
+  "warehouse",
+  "all",
+];
+
+export const getScopeCounts = unstable_cache(
+  async (f: Filters): Promise<ScopeCounts> => {
+    const totals = await Promise.all(
+      SCOPES.map((scope) =>
+        listActions({ ...f, scope }, { limit: 1, offset: 0 }).then(
+          (r) => r.total,
+        ),
+      ),
+    );
+    return Object.fromEntries(
+      SCOPES.map((scope, i) => [scope, totals[i]]),
+    ) as ScopeCounts;
+  },
+  ["scope-counts", "v1"],
   CACHE,
 );
 

@@ -48,12 +48,17 @@ export type Stats = {
   dateRange: { from: string; to: string; days: number } | null;
 };
 
+export type OutletScope = "local" | "quick_commerce" | "warehouse" | "all";
+
+export type ScopeCounts = Record<OutletScope, number>;
+
 export type Filters = {
   brand?: string;
   city?: string;
   status?: string;
   action_type?: string;
   outlet_type?: string;
+  scope?: OutletScope;
   q?: string;
   from?: string;
   to?: string;
