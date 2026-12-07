@@ -92,10 +92,9 @@ fn log_llm(step: &str, model: &str, input: &str, output: &AnyResult<String>) {
     );
 }
 
-/// Titles plus a short snippet are enough to judge relevance. URLs cost ~30
-/// tokens each and the prompt forbids opening them, so they are not sent.
-/// The date is sent because without it the model re-picks the same old stories
-/// every day, even when fresher reports of other actions are in the batch.
+/// Headlines are enough to judge relevance; the body is extraction's input.
+/// URLs cost ~30 tokens each and the prompt forbids opening them, so they are
+/// not sent. Dates are omitted too: triage does not dedup, the database does.
 fn triage_payload(items: &[Article]) -> AnyResult<String> {
     let rows: Vec<Value> = items
         .iter()
@@ -104,8 +103,6 @@ fn triage_payload(items: &[Article]) -> AnyResult<String> {
             json!({
                 "sourceIndex": index,
                 "title": item.title,
-                "text": truncate(item.snippet.as_deref().unwrap_or(""), 150),
-                "published": item.published.map(|p| p.format("%Y-%m-%d").to_string()),
             })
         })
         .collect();

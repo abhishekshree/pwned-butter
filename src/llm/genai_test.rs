@@ -14,12 +14,12 @@ fn article(title: &str) -> Article {
 }
 
 #[test]
-fn triage_payload_omits_urls_and_caps_snippets() {
+fn triage_payload_sends_only_headlines() {
     let item = Article {
         title: "FDA suspends licence".into(),
         url: "https://example.test/a/long/path/that/wastes/tokens".into(),
         source: Some("Times".into()),
-        published: None,
+        published: Some(chrono::Utc::now()),
         snippet: Some("x".repeat(1000)),
     };
     let payload = triage_payload(&[item]).expect("serialize compact triage payload");
@@ -29,10 +29,14 @@ fn triage_payload_omits_urls_and_caps_snippets() {
     );
     let parsed: Value = serde_json::from_str(&payload).expect("valid JSON payload");
     assert_eq!(parsed["items"][0]["sourceIndex"], 0);
-    assert_eq!(
-        parsed["items"][0]["text"].as_str().unwrap().chars().count(),
-        151,
-        "snippet is capped at 150 chars plus the truncation ellipsis"
+    assert_eq!(parsed["items"][0]["title"], "FDA suspends licence");
+    assert!(
+        parsed["items"][0].get("text").is_none(),
+        "triage reads headlines, not article bodies"
+    );
+    assert!(
+        parsed["items"][0].get("published").is_none(),
+        "triage does not dedup by date"
     );
 }
 
