@@ -69,9 +69,6 @@ export default async function ActionPage({ params }: Props) {
     label: humanize(action.status),
     tone: "text-muted-foreground",
   };
-  const shareTitle = `${action.establishment}: ${actionTypeLabel(action.action_type)}`;
-  const shareText = `${action.establishment}${loc ? ` in ${loc}` : ""}: ${actionTypeLabel(action.action_type)} on ${formatDate(action.action_date)}.`;
-
   return (
     <>
       <header className="border-b border-border bg-background/90 backdrop-blur-md">
@@ -201,7 +198,7 @@ export default async function ActionPage({ params }: Props) {
           </div>
 
           <div className="mt-6 flex flex-wrap items-center gap-3 border-t border-border pt-6">
-            <ShareButton title={shareTitle} text={shareText} />
+            <ShareButton />
             <Link
               href="/"
               className={cn(

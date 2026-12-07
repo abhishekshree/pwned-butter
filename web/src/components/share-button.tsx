@@ -7,13 +7,9 @@ import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 export function ShareButton({
-  title,
-  text,
   url,
   compact = false,
 }: {
-  title: string;
-  text: string;
   url?: string;
   compact?: boolean;
 }) {
@@ -25,7 +21,7 @@ export function ShareButton({
       : window.location.href;
     if (navigator.share) {
       try {
-        await navigator.share({ title, text, url: href });
+        await navigator.share({ url: href });
         return;
       } catch (error) {
         if (error instanceof Error && error.name === "AbortError") return;
@@ -48,8 +44,8 @@ export function ShareButton({
         event.stopPropagation();
         void share();
       }}
-      aria-label={compact ? `Share ${title}` : undefined}
-      title={compact ? "Share record" : undefined}
+      aria-label={compact ? "Copy link to record" : undefined}
+      title={compact ? "Copy link" : undefined}
       className={
         compact
           ? "inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"

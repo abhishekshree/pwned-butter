@@ -66,7 +66,7 @@ export function ActionLedger({ actions }: { actions: ActionRow[] }) {
           >
             <summary
               className={cn(
-                "grid cursor-pointer grid-cols-[minmax(0,1fr)_auto_auto] list-none gap-x-3 gap-y-1 rounded-sm [&::-webkit-details-marker]:hidden md:items-center md:gap-3",
+                "grid cursor-pointer grid-cols-[minmax(0,1fr)_auto] list-none gap-x-3 gap-y-1 rounded-sm [&::-webkit-details-marker]:hidden md:items-center md:gap-3",
                 GRID,
               )}
             >
@@ -74,7 +74,7 @@ export function ActionLedger({ actions }: { actions: ActionRow[] }) {
                 {formatDate(a.action_date)}
               </span>
 
-              <span className="min-w-0">
+              <span className="col-start-1 row-start-1 min-w-0 md:col-auto md:row-auto">
                 <span className="flex min-w-0 items-baseline gap-1.5">
                   <span className="truncate text-sm font-medium text-foreground">
                     {a.establishment}
@@ -97,14 +97,14 @@ export function ActionLedger({ actions }: { actions: ActionRow[] }) {
                 {loc || "-"}
               </span>
 
-              <span className="flex items-center justify-end gap-2 md:justify-start">
+              <span className="col-start-2 row-start-2 flex items-center justify-end gap-2 md:col-auto md:row-auto md:justify-start">
                 <span className={cn("text-xs font-medium", status.tone)}>
                   {status.label}
                 </span>
                 <ChevronDown className="size-3.5 shrink-0 text-muted-foreground transition-transform duration-150 group-open/row:rotate-180 md:hidden" />
               </span>
 
-              <span className="col-span-2 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground md:hidden">
+              <span className="col-start-1 row-start-2 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground md:hidden">
                 <span className="tabular-nums">{formatDate(a.action_date)}</span>
                 {loc ? <span className="truncate">{loc}</span> : null}
               </span>
@@ -113,13 +113,8 @@ export function ActionLedger({ actions }: { actions: ActionRow[] }) {
                 <SourceLink a={a} />
               </span>
 
-              <span className="flex items-center justify-end">
-                <ShareButton
-                  compact
-                  title={`${a.establishment}: ${actionTypeLabel(a.action_type)}`}
-                  text={a.details ?? "Maharashtra FDA enforcement record"}
-                  url={`/a/${a.id}`}
-                />
+              <span className="col-start-2 row-start-1 flex items-center justify-end md:col-auto md:row-auto">
+                <ShareButton compact url={`/a/${a.id}`} />
               </span>
             </summary>
 
