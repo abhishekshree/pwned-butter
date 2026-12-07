@@ -1,6 +1,6 @@
 # Dashboard (web)
 
-Next.js 16 + Tailwind v4 + shadcn/ui (Base UI) + Recharts dashboard that reads the Neon database directly over Neon's HTTP serverless driver — no API functions, no pooled TCP connections.
+Next.js 16 + Tailwind v4 + shadcn/ui (Base UI) + Recharts dashboard that reads the Neon database directly over Neon's HTTP serverless driver, with no API functions and no pooled TCP connections.
 
 ## Run locally
 

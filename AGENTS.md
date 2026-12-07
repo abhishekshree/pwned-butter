@@ -4,7 +4,7 @@
 
 Any review of Rust code in this repo must load the `idiomatic-rust` skill (global, ID `idiomatic-rust`) and complete its coverage contract: all 15 patterns and all 23 checklist items, each with a verdict. Sampling a few patterns is not a review.
 
-- Run `cargo clippy --all-targets -- -D warnings` and `cargo test` first — CI fails on any warning.
+- Run `cargo clippy --all-targets -- -D warnings` and `cargo test` first, because CI fails on any warning.
 - Cite `file:line` for every finding.
 
 ## Rust style

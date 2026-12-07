@@ -1,5 +1,7 @@
+import Link from "next/link";
 import { ArrowUpRight, ChevronDown, MapPin } from "lucide-react";
 
+import { ShareButton } from "@/components/share-button";
 import {
   STATUS_CONFIG,
   actionTypeLabel,
@@ -13,7 +15,8 @@ import {
 import type { ActionRow } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-const GRID = "md:grid-cols-[5.5rem_minmax(0,1.4fr)_8rem_6.5rem_7.5rem]";
+const GRID =
+  "md:grid-cols-[5.5rem_minmax(0,1.4fr)_8rem_6.5rem_7.5rem_2rem]";
 
 function SourceLink({ a }: { a: ActionRow }) {
   return (
@@ -63,7 +66,7 @@ export function ActionLedger({ actions }: { actions: ActionRow[] }) {
           >
             <summary
               className={cn(
-                "grid cursor-pointer grid-cols-[minmax(0,1fr)_auto] list-none gap-x-3 gap-y-1 rounded-sm [&::-webkit-details-marker]:hidden md:items-center md:gap-3",
+                "grid cursor-pointer grid-cols-[minmax(0,1fr)_auto_auto] list-none gap-x-3 gap-y-1 rounded-sm [&::-webkit-details-marker]:hidden md:items-center md:gap-3",
                 GRID,
               )}
             >
@@ -91,7 +94,7 @@ export function ActionLedger({ actions }: { actions: ActionRow[] }) {
               </span>
 
               <span className="hidden truncate text-xs text-muted-foreground md:block" title={loc}>
-                {loc || "—"}
+                {loc || "-"}
               </span>
 
               <span className="flex items-center justify-end gap-2 md:justify-start">
@@ -108,6 +111,15 @@ export function ActionLedger({ actions }: { actions: ActionRow[] }) {
 
               <span className="hidden md:block">
                 <SourceLink a={a} />
+              </span>
+
+              <span className="flex items-center justify-end">
+                <ShareButton
+                  compact
+                  title={`${a.establishment}: ${actionTypeLabel(a.action_type)}`}
+                  text={a.details ?? "Maharashtra FDA enforcement record"}
+                  url={`/a/${a.id}`}
+                />
               </span>
             </summary>
 
@@ -161,8 +173,17 @@ export function ActionLedger({ actions }: { actions: ActionRow[] }) {
                 </div>
               ) : null}
 
-              <div className="md:hidden">
-                <SourceLink a={a} />
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-2">
+                <Link
+                  href={`/a/${a.id}`}
+                  className="inline-flex items-center gap-1.5 py-1 text-xs font-medium text-primary underline decoration-primary/30 underline-offset-4 hover:decoration-primary"
+                >
+                  Open record
+                  <ArrowUpRight className="size-3.5" aria-hidden="true" />
+                </Link>
+                <div className="md:hidden">
+                  <SourceLink a={a} />
+                </div>
               </div>
             </div>
           </details>

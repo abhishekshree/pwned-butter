@@ -17,9 +17,12 @@ const fontSerif = Source_Serif_4({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL(
+    process.env.NEXT_PUBLIC_SITE_URL ?? "https://fda.abhishekshree.xyz",
+  ),
   title: "The Food Safety Record",
   description:
-    "Maharashtra FDA enforcement actions — suspensions, seizures and reopenings, sourced from public reporting.",
+    "Maharashtra FDA enforcement actions: suspensions, seizures and reopenings, sourced from public reporting.",
 };
 
 export const viewport: Viewport = {

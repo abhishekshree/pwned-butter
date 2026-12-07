@@ -38,8 +38,8 @@ Split the window into 3–4 story clusters (by drive/event, not by date) and run
 
 - Merge cross-cluster duplicates, keeping the richest fields (re-reported drives appear in several outlets' coverage).
 - Collapse same-outlet re-reports within ±5 days into one row.
-- Apply the live quality gate by hand: thresholds come from `src/ingest/rules.toml`, enforcement lives in `src/domain/types.rs` — city required, details ≥ 20 chars, establishment ≤ 9 words, not the regulator, not a product, not quote-led.
-- Thin rows (named + suspended + city, no outlet-level violations) pass the gate's letter but not its spirit — flag them, default to cutting.
+- Apply the live quality gate by hand. Thresholds come from `src/ingest/rules.toml`; enforcement lives in `src/domain/types.rs`: city required, details ≥ 20 chars, establishment ≤ 9 words, not the regulator, not a product, not quote-led.
+- Thin rows (named + suspended + city, no outlet-level violations) pass the gate's letter but not its spirit; flag them, default to cutting.
 - Watch for namesakes in different cities (e.g. two Radhakrishna Hotels): the DB dedupes on name + window, so only one survives unless the names are disambiguated.
 
 ## 4. Generate the SQL
@@ -64,7 +64,7 @@ COMMIT;
 
 Rules: escape `'` as `''`; empty arrays as `'{}'`; NULLs for unreported optional fields; `published_at` as `YYYY-MM-DD`.
 
-## 5. Execute (needs DB access — this is the only step that does)
+## 5. Execute (needs DB access; this is the only step that does)
 
 `neonctl` with an authenticated account reaches the `fda` database; no secret handling required:
 
@@ -145,7 +145,7 @@ Then open the dashboard and confirm the new cards render.
 
 ## Gotchas learned the hard way
 
-- Green runs mean nothing: always read `actions_upserted` and the failure counters (`triage_failures`, `extraction_failures`, `rejected`) in the run-summary line, never the checkmark. The pipeline still has no zero-streak alert — an empty run with a low failure count can still be degraded, so check all three counters.
+- Green runs mean nothing: always read `actions_upserted` and the failure counters (`triage_failures`, `extraction_failures`, `rejected`) in the run-summary line, never the checkmark. The pipeline still has no zero-streak alert; an empty run with a low failure count can still be degraded, so check all three counters.
 - The LLM is Groq-only. The OpenRouter fallback was removed after it 404'd under zero-retention accounts.
 - Groq free-tier models get delisted without warning. Re-verify `GROQ_MODEL` and `GROQ_FALLBACKS` against `https://console.groq.com/docs/models` before relying on them.
-- Thin rows and cross-city namesakes are the two judgment calls that recur; when unsure, keep the row and let the exclusion constraint decide — it reports what it skips.
+- Thin rows and cross-city namesakes are the two judgment calls that recur; when unsure, keep the row and let the exclusion constraint decide; it reports what it skips.

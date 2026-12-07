@@ -48,14 +48,14 @@ KEEP this roundup:
 
 SKIP these:
   "Maharashtra FDA crackdown: Rs 4.58 lakh food stock seized from Mumbra sweet shop after man's death"
-   — a locality label, not a named outlet.
+   is a locality label, not a named outlet.
   "Now, I'm starting to get fishy vibes from Tukaram Mundhe! If Vaishali and
-   Rupali ... are shut down ..." — opinion and hypothesis, not a stated action.
-  "Tukaram Mundhe to Meet Pune Students at Rotary Youth Festival" — no action
+   Rupali ... are shut down ..." is opinion and hypothesis, not a stated action.
+  "Tukaram Mundhe to Meet Pune Students at Rotary Youth Festival" has no action
   against any outlet.
   "The FDA has suspended the licences of 12 food establishments, including
-   nine restaurants in South Mumbai" — "nine restaurants" is a count, not an
+   nine restaurants in South Mumbai" contains "nine restaurants", a count, not an
    establishment name.
   "After Pune's Vaishali, the FDA reaches Mahabaleshwar; 3 hotels' licences
-   suspended ... Hotel Evershine ..." — the outlets are in Mahabaleshwar.
+   suspended ... Hotel Evershine ..." names outlets in Mahabaleshwar.
    Pune is only a comparison; use the city where the outlet is located.

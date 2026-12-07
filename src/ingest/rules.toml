@@ -64,7 +64,7 @@ queries = [
     "FDA Maharashtra hotel sealed stock destroyed",
     "Maharashtra FDA licences suspended restaurants",
 ]
-# RSS ranking signals only — a low-scoring item is never excluded.
+# RSS ranking signals only; a low-scoring item is never excluded.
 authority_signals = [
     "maharashtra fda", "food and drug administration", "tukaram mundhe",
 ]

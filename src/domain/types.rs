@@ -65,7 +65,7 @@ impl Article {
     }
 }
 
-/// A validated record ready for persistence — also the insert DTO.
+/// A validated record ready for persistence and the insert DTO.
 #[derive(Debug, Clone, Serialize)]
 pub struct Candidate {
     pub establishment: String,

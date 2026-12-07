@@ -68,7 +68,7 @@ export function humanize(s: string): string {
 }
 
 export function formatDate(s: string | null | undefined): string {
-  if (!s) return "—";
+  if (!s) return "-";
   const d = new Date(s);
   if (Number.isNaN(d.getTime())) return s;
   return d.toLocaleDateString("en-IN", {
@@ -79,7 +79,7 @@ export function formatDate(s: string | null | undefined): string {
 }
 
 export function formatDateTime(s: string | null | undefined): string {
-  if (!s) return "—";
+  if (!s) return "-";
   const d = new Date(s);
   if (Number.isNaN(d.getTime())) return s;
   return d.toLocaleString("en-IN", {

@@ -109,6 +109,17 @@ export const listActions = unstable_cache(
   CACHE,
 );
 
+export const getAction = unstable_cache(
+  async (id: number): Promise<ActionRow | null> => {
+    const rows = (await sql("SELECT * FROM actions WHERE id = $1 LIMIT 1", [
+      id,
+    ])) as ActionRow[];
+    return rows[0] ?? null;
+  },
+  ["get-action", "v1"],
+  CACHE,
+);
+
 const SCOPES: OutletScope[] = [
   "local",
   "quick_commerce",
