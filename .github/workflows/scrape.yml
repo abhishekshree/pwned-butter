@@ -8,77 +8,55 @@ on:
 permissions:
   contents: read
 
+# A manual dispatch must not overlap the cron run; the scrape is idempotent but the LLM calls are not free.
+concurrency:
+  group: daily-scrape
+  cancel-in-progress: false
+
+env:
+  ARTIFACT_DIR: /tmp/artifacts
+  # I/O-bound job: fat LTO is build time with no runtime payoff here.
+  CARGO_PROFILE_RELEASE_LTO: thin
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+
 jobs:
   scrape:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Backstop only; the step timeouts below are what actually bound each phase.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+
+      # /start turns a killed or hung run into a healthchecks failure instead of silence.
+      - name: Ping healthchecks (start)
+        env:
+          HC_URL: ${{ secrets.HEALTHCHECKS_PING_URL }}
+        run: |
+          [ -n "$HC_URL" ] || { echo "HEALTHCHECKS_PING_URL not set; skipping ping"; exit 0; }
+          curl -fsS --max-time 10 "$HC_URL/start" \
+            || echo "::warning title=healthchecks::start ping failed"
+
+      - name: Build
+        timeout-minutes: 15
+        run: cargo build --release --bins
+
       - name: Apply migrations
+        timeout-minutes: 2
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-        run: cargo run --release --bin migrate
+        run: ./target/release/migrate
+
       - name: Scrape and enrich
+        timeout-minutes: 35
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          ARTIFACT_DIR: /tmp/artifacts
-        shell: bash
-        run: set -eo pipefail; cargo run --release --bin local_scrape 2>&1 | tee /tmp/scrape.log
-
-      - name: Job summary and sanity check
-        if: always()
-        shell: bash
-        run: |
-          {
-            echo "### Daily scrape"
-            line="$(grep -o 'run ok: .*' /tmp/scrape.log 2>/dev/null | tail -1 || true)"
-            if [ -n "$line" ]; then
-              echo '```'
-              echo "$line"
-              echo '```'
-              seen="$(echo "$line" | sed -n 's/.*seen=\([0-9]*\).*/\1/p')"
-              upserted="$(echo "$line" | sed -n 's/.*upserted=\([0-9]*\).*/\1/p')"
-              triage_failed="$(echo "$line" | sed -n 's/.*triage_failures=\([0-9]*\).*/\1/p')"
-              extraction_failed="$(echo "$line" | sed -n 's/.*extraction_failures=\([0-9]*\).*/\1/p')"
-              if [ "${seen:-0}" -gt 0 ] && [ "${upserted:-0}" -eq 0 ]; then
-                echo "> ⚠️ **Zero records extracted despite $seen articles seen — pipeline may be degraded.**"
-              elif [ "${seen:-0}" -eq 0 ]; then
-                echo "> ⚠️ **No articles seen at all — news fetch returned nothing.**"
-              fi
-              if [ "${triage_failed:-0}" -gt 0 ] || [ "${extraction_failed:-0}" -gt 0 ]; then
-                echo "> ⚠️ **LLM failures this run — ${triage_failed:-0} triage, ${extraction_failed:-0} extraction. Results may be incomplete.**"
-              fi
-            else
-              echo "_No completion line emitted — scraper likely failed._"
-            fi
-            if [ -n "$line" ] && [ "${seen:-0}" -eq 0 ]; then
-              echo "::error::No articles seen; news fetch returned nothing."
-              exit 1
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: DB snapshot
-        if: always()
-        env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
-        shell: bash
-        run: |
-          snapshot="$(psql "$DATABASE_URL" -tA -F ' | ' \
-            -c "SELECT COUNT(*) AS rows, MAX(action_date) AS latest_action, MAX(created_at) AS last_insert FROM actions" \
-            2>/dev/null || echo "unavailable")"
-          {
-            echo "### DB state"
-            echo '```'
-            echo "rows | latest_action_date | last_insert"
-            echo "$snapshot"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+        run: ./target/release/local_scrape
 
       - name: Upload artifacts to Backblaze B2
         if: always()
@@ -87,30 +65,28 @@ jobs:
           RCLONE_CONFIG_B2_ACCOUNT: ${{ secrets.B2_KEY_ID }}
           RCLONE_CONFIG_B2_KEY: ${{ secrets.B2_APPLICATION_KEY }}
           RCLONE_CONFIG_B2_TYPE: b2
-        shell: bash
+          RUN_NUMBER: ${{ github.run_number }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
-          if [ -z "${B2_BUCKET:-}" ] || [ -z "${RCLONE_CONFIG_B2_ACCOUNT:-}" ] || [ -z "${RCLONE_CONFIG_B2_KEY:-}" ]; then
+          if [ -z "$B2_BUCKET" ] || [ -z "$RCLONE_CONFIG_B2_ACCOUNT" ] || [ -z "$RCLONE_CONFIG_B2_KEY" ]; then
             echo "B2 secrets not set; skipping artifact upload"
             exit 0
           fi
-          curl -fsSL https://rclone.org/install.sh | sudo bash
-          mkdir -p /tmp/artifacts
-          cp /tmp/scrape.log /tmp/artifacts/scrape.log 2>/dev/null || true
-          dest="B2:${B2_BUCKET}/runs/$(date -u +%Y-%m-%d)/run-${{ github.run_number }}"
-          rclone copy /tmp/artifacts "$dest" || echo "artifact upload failed (non-fatal)"
+          # Distro package instead of curl | sudo bash; the install must not fail the run.
+          command -v rclone >/dev/null || sudo apt-get install -y rclone \
+            || { echo "::warning title=B2 upload skipped::rclone unavailable"; exit 0; }
+          rclone copy "$ARTIFACT_DIR" \
+            "B2:$B2_BUCKET/runs/$(date -u +%F)/run-$RUN_NUMBER-$RUN_ATTEMPT" \
+            || echo "::warning title=B2 upload failed::no archive for run $RUN_NUMBER-$RUN_ATTEMPT"
 
-      - name: Ping healthchecks.io
+      - name: Ping healthchecks (end)
         if: always()
         env:
           HC_URL: ${{ secrets.HEALTHCHECKS_PING_URL }}
-        shell: bash
+          JOB_STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          if [ -z "$HC_URL" ]; then
-            echo "HEALTHCHECKS_PING_URL not set; skipping ping"
-            exit 0
-          fi
-          suffix=""
-          if [ "${{ job.status }}" != "success" ]; then
-            suffix="/fail"
-          fi
-          curl -fsS --max-time 10 "$HC_URL$suffix" || echo "healthchecks ping failed (non-fatal)"
+          [ -n "$HC_URL" ] || exit 0
+          [ "$JOB_STATUS" = success ] || HC_URL="$HC_URL/fail"
+          curl -fsS --max-time 10 --data-raw "run $JOB_STATUS $RUN_URL" "$HC_URL" \
+            || echo "::warning title=healthchecks::end ping failed"

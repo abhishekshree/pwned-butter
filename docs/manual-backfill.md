@@ -13,7 +13,7 @@ FROM fetch_runs ORDER BY id DESC LIMIT 10;
 SELECT COUNT(*), MAX(action_date), MAX(created_at) FROM actions;
 ```
 
-Runs with `articles_seen > 0 AND actions_upserted = 0` day after day = outage gap. The per-run Job Summary on the Actions page shows the same `run ok: seen=X new=Y upserted=Z llm_calls=C triage_failures=T extraction_failures=E rejected=R` line; the three failure counters (`triage_failures`, `extraction_failures`, `rejected`) distinguish a clean empty run from a degraded one. Full stderr is downloadable without admin rights:
+Runs with `articles_seen > 0 AND actions_upserted = 0` day after day = outage gap. The three failure counters (`triage_failures`, `extraction_failures`, `rejected`) live in `fetch_runs.details`; a clean empty run has none. Full stderr is downloadable without admin rights:
 
 ```bash
 J=$(gh api repos/abhishekshree/pwned-butter/actions/runs/<RUN_ID>/jobs --jq '.jobs[0].id')
@@ -145,7 +145,7 @@ Then open the dashboard and confirm the new cards render.
 
 ## Gotchas learned the hard way
 
-- Green runs mean nothing: always read `actions_upserted` and the failure counters (`triage_failures`, `extraction_failures`, `rejected`) in the run-summary line, never the checkmark. The pipeline still has no zero-streak alert; an empty run with a low failure count can still be degraded, so check all three counters.
+- Green runs mean nothing: always read `actions_upserted` and the failure counters (`triage_failures`, `extraction_failures`, `rejected`) from the `fetch_runs` query above, never the checkmark. The pipeline still has no zero-streak alert; an empty run with a low failure count can still be degraded, so check all three counters.
 - The LLM is Groq-only. The OpenRouter fallback was removed after it 404'd under zero-retention accounts.
 - Groq free-tier models get delisted without warning. Re-verify `GROQ_MODEL` and `GROQ_FALLBACKS` against `https://console.groq.com/docs/models` before relying on them.
 - Thin rows and cross-city namesakes are the two judgment calls that recur; when unsure, keep the row and let the exclusion constraint decide; it reports what it skips.

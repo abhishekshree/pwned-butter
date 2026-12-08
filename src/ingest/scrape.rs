@@ -19,6 +19,12 @@ pub async fn run_scrape(config: &Config, ctx: &AppContext) -> AnyResult<RunRepor
     let run_id = db::begin_run(&ctx.db).await?;
 
     match scrape_once(ctx, config).await {
+        // An empty feed is a source outage, not a quiet day. Record it as one before failing.
+        Ok(report) if report.articles_seen == 0 => {
+            let error = "no articles seen; news fetch returned nothing";
+            db::fail_run(&ctx.db, run_id, error).await?;
+            anyhow::bail!("{error}")
+        }
         Ok(report) => {
             db::finish_run(&ctx.db, run_id, &report, &config.llm.model).await?;
             Ok(report)
@@ -58,7 +64,6 @@ async fn scrape_once(ctx: &AppContext, config: &Config) -> AnyResult<RunReport> 
     let StoreOutcome { inserted, skipped } =
         db::upsert_actions(&ctx.db, &extraction.candidates).await?;
     let run = json!({
-        "key": Utc::now().format("%Y-%m-%dT%H-%M-%SZ").to_string(),
         "articles_seen": articles_seen,
         "articles_new": articles_new,
         "actions_upserted": inserted,
