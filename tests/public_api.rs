@@ -83,6 +83,45 @@ fn same_event_matches() {
 }
 
 #[test]
+fn same_event_survives_unicode_and_spelling_drift() {
+    let cases = [
+        (
+            "composed vs decomposed accent",
+            "Scarlett House Caf\u{e9}",
+            "Scarlett House Cafe\u{301}",
+            true,
+        ),
+        (
+            "accent vs plain letter",
+            "Scarlett House Caf\u{e9}",
+            "Scarlett House Cafe",
+            true,
+        ),
+        (
+            "one-letter typo",
+            "Scarlet House Cafe",
+            "Scarlett House Cafe",
+            true,
+        ),
+        (
+            "different locality stays separate",
+            "Domino's Pizza Andheri West",
+            "Domino's Pizza Andheri East",
+            false,
+        ),
+        (
+            "different outlet number stays separate",
+            "Domino's Pizza 12345",
+            "Domino's Pizza 12346",
+            false,
+        ),
+    ];
+    for (name, a, b, expected) in cases {
+        assert_eq!(same_event(a, b), expected, "{name}: {a} vs {b}");
+    }
+}
+
+#[test]
 fn same_chain_in_different_cities_is_not_the_same_event() {
     let pune = EventKey::new("BigBasket", Some(CoveredCity::Pune));
     let nerul = EventKey::new("BigBasket", Some(CoveredCity::NaviMumbai));

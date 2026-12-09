@@ -3,6 +3,8 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use strum::{EnumIter, IntoEnumIterator};
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
 
 use crate::error::Rejection;
 use crate::models::{ActionType, LlmAction, OutletType};
@@ -163,6 +165,52 @@ fn nonempty(v: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Dedup key for a name: lowercase, accent-free, punctuation collapsed to spaces.
+///
+/// The same "é" can be stored as one code point or as "e" plus a combining
+/// accent, and a report may drop the accent entirely. Folding both to "e"
+/// keeps those three spellings on the same key.
+fn normalize_name(name: &str) -> String {
+    name.to_lowercase()
+        .nfd()
+        .filter(|c| !is_combining_mark(*c))
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// One token may drift by a letter ("Scarlet"/"Scarlett"); a whole different
+/// word (a locality or an outlet number) may not.
+fn spelling_variant(a: &str, b: &str) -> bool {
+    let (a, b) = (
+        a.split(' ').collect::<Vec<_>>(),
+        b.split(' ').collect::<Vec<_>>(),
+    );
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut changed = false;
+    for (x, y) in a.iter().zip(&b) {
+        if x == y {
+            continue;
+        }
+        if x.len() < 5 || y.len() < 5 {
+            return false;
+        }
+        // House numbers and outlet IDs are meaningful even one digit apart.
+        if x.bytes().any(|c| c.is_ascii_digit()) || y.bytes().any(|c| c.is_ascii_digit()) {
+            return false;
+        }
+        if strsim::normalized_levenshtein(x, y) < 0.85 {
+            return false;
+        }
+        changed = true;
+    }
+    changed
+}
+
 /// Outlet identity used to detect the same action across reports.
 ///
 /// Borrows the name, so a pre-check can build keys straight from DB rows.
@@ -227,15 +275,11 @@ impl<'a> EventKey<'a> {
             (matched > 0).then_some(matched)
         }
 
-        let norm = |s: &str| -> String {
-            s.to_lowercase()
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|t| !t.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
-        let (a, b) = (norm(self.establishment), norm(other.establishment));
-        if a == b {
+        let (a, b) = (
+            normalize_name(self.establishment),
+            normalize_name(other.establishment),
+        );
+        if a == b || spelling_variant(&a, &b) {
             return true;
         }
         // Short-name containment is too loose ("KFC" everywhere).
