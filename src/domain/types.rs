@@ -181,6 +181,14 @@ fn normalize_name(name: &str) -> String {
         .join(" ")
 }
 
+/// A report may append a locality ("Otters Club, Carter Road") to the name.
+fn extends(long: &str, short: &str) -> bool {
+    short.len() >= 6
+        && long
+            .strip_prefix(short)
+            .is_some_and(|rest| rest.starts_with(' '))
+}
+
 /// One token may drift by a letter ("Scarlet"/"Scarlett"); a whole different
 /// word (a locality or an outlet number) may not.
 fn spelling_variant(a: &str, b: &str) -> bool {
@@ -234,7 +242,7 @@ impl<'a> EventKey<'a> {
         Self::new(&c.establishment, Some(c.city))
     }
 
-    /// Exact, containment for 6+ char names, or token/acronym match with a 3+ char word in common.
+    /// Exact name, an appended locality, or one token drifting by a letter.
     pub fn matches(&self, other: &Self) -> bool {
         // A chain's outlets in different known cities are different events.
         // Comparing the enum keeps "Mumbai" and "Mumbai Suburban" equal.
@@ -243,66 +251,10 @@ impl<'a> EventKey<'a> {
         {
             return false;
         }
-        // Venue words that vary between reports of the same outlet.
-        const GENERIC_WORDS: [&str; 7] = [
-            "club",
-            "facility",
-            "canteen",
-            "restaurant",
-            "hotel",
-            "outlet",
-            "kitchen",
-        ];
-
-        fn tokens(s: &str) -> Vec<&str> {
-            s.split(|c: char| !c.is_alphanumeric())
-                .filter(|t| !t.is_empty())
-                .collect()
-        }
-
-        /// Exact word, or initials of a run of words; returns the matched length.
-        fn token_match_len(token: &str, content: &[&str], all: &[&str]) -> Option<usize> {
-            if content.contains(&token) {
-                return Some(token.len());
-            }
-            let mut rest = all;
-            let mut matched = 0;
-            for ch in token.chars() {
-                let index = rest.iter().position(|word| word.starts_with(ch))?;
-                matched += rest[index].len();
-                rest = &rest[index + 1..];
-            }
-            (matched > 0).then_some(matched)
-        }
-
         let (a, b) = (
             normalize_name(self.establishment),
             normalize_name(other.establishment),
         );
-        if a == b || spelling_variant(&a, &b) {
-            return true;
-        }
-        // Short-name containment is too loose ("KFC" everywhere).
-        if a.len().min(b.len()) >= 6 && (a.contains(&b) || b.contains(&a)) {
-            return true;
-        }
-        fn content<'a>(all: &[&'a str]) -> Vec<&'a str> {
-            all.iter()
-                .copied()
-                .filter(|t| !GENERIC_WORDS.contains(t))
-                .collect()
-        }
-        let (all_a, all_b) = (tokens(&a), tokens(&b));
-        let (content_a, content_b) = (content(&all_a), content(&all_b));
-        let side_matches = |from: &[&str], to_content: &[&str], to_all: &[&str]| {
-            let lengths: Vec<usize> = from
-                .iter()
-                .filter_map(|t| token_match_len(t, to_content, to_all))
-                .collect();
-            lengths.len() == from.len()
-                && lengths.iter().any(|&len| len >= 3)
-                && lengths.iter().sum::<usize>() >= 6
-        };
-        side_matches(&content_a, &content_b, &all_b) || side_matches(&content_b, &content_a, &all_a)
+        a == b || extends(&a, &b) || extends(&b, &a) || spelling_variant(&a, &b)
     }
 }

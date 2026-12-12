@@ -52,10 +52,13 @@ fn same_event_scope(
     row_type: &str,
     row_date: NaiveDate,
 ) -> bool {
-    if row_type == candidate_type.to_string() {
+    let Ok(row_type) = row_type.parse::<ActionType>() else {
+        return false;
+    };
+    if row_type == candidate_type {
         return true;
     }
-    if candidate_type == ActionType::Reopened || row_type == ActionType::Reopened.to_string() {
+    if candidate_type == ActionType::Reopened || row_type == ActionType::Reopened {
         return false;
     }
     row_date == candidate_date

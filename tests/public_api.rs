@@ -58,24 +58,6 @@ fn same_event_matches() {
             false,
         ),
         ("exact short names match", "KFC", "kfc", true),
-        (
-            "acronym plus venue-word drift matches",
-            "MCA BKC Club",
-            "Mumbai Cricket Association (BKC Facility)",
-            true,
-        ),
-        (
-            "shared generic words alone do not match",
-            "Cricket Club of India Canteen",
-            "Mumbai Cricket Association (BKC Facility)",
-            false,
-        ),
-        (
-            "acronym expands without a collapse pass",
-            "NSCI",
-            "National Sports Club of India",
-            true,
-        ),
     ];
     for (name, a, b, expected) in cases {
         assert_eq!(same_event(a, b), expected, "{name}: {a} vs {b}");
