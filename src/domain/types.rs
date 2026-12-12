@@ -169,10 +169,12 @@ fn nonempty(v: Option<&str>) -> Option<String> {
 ///
 /// The same "é" can be stored as one code point or as "e" plus a combining
 /// accent, and a report may drop the accent entirely. Folding both to "e"
-/// keeps those three spellings on the same key.
+/// keeps those three spellings on the same key. Apostrophes are dropped so
+/// "Bhavan's" and "Bhavans" also land on it.
 fn normalize_name(name: &str) -> String {
     name.to_lowercase()
         .nfd()
+        .filter(|c| !matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{02bc}'))
         .filter(|c| !is_combining_mark(*c))
         .map(|c| if c.is_alphanumeric() { c } else { ' ' })
         .collect::<String>()
