@@ -189,36 +189,6 @@ fn extends(long: &str, short: &str) -> bool {
             .is_some_and(|rest| rest.starts_with(' '))
 }
 
-/// One token may drift by a letter ("Scarlet"/"Scarlett"); a whole different
-/// word (a locality or an outlet number) may not.
-fn spelling_variant(a: &str, b: &str) -> bool {
-    let (a, b) = (
-        a.split(' ').collect::<Vec<_>>(),
-        b.split(' ').collect::<Vec<_>>(),
-    );
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut changed = false;
-    for (x, y) in a.iter().zip(&b) {
-        if x == y {
-            continue;
-        }
-        if x.len() < 5 || y.len() < 5 {
-            return false;
-        }
-        // House numbers and outlet IDs are meaningful even one digit apart.
-        if x.bytes().any(|c| c.is_ascii_digit()) || y.bytes().any(|c| c.is_ascii_digit()) {
-            return false;
-        }
-        if strsim::normalized_levenshtein(x, y) < 0.85 {
-            return false;
-        }
-        changed = true;
-    }
-    changed
-}
-
 /// Outlet identity used to detect the same action across reports.
 ///
 /// Borrows the name, so a pre-check can build keys straight from DB rows.
@@ -242,7 +212,7 @@ impl<'a> EventKey<'a> {
         Self::new(&c.establishment, Some(c.city))
     }
 
-    /// Exact name, an appended locality, or one token drifting by a letter.
+    /// Exact name or an appended locality.
     pub fn matches(&self, other: &Self) -> bool {
         // A chain's outlets in different known cities are different events.
         // Comparing the enum keeps "Mumbai" and "Mumbai Suburban" equal.
@@ -255,6 +225,6 @@ impl<'a> EventKey<'a> {
             normalize_name(self.establishment),
             normalize_name(other.establishment),
         );
-        a == b || extends(&a, &b) || extends(&b, &a) || spelling_variant(&a, &b)
+        a == b || extends(&a, &b) || extends(&b, &a)
     }
 }

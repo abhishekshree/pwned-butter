@@ -655,7 +655,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlx",
- "strsim",
  "strum",
  "thiserror",
  "tokio",
