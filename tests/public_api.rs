@@ -65,7 +65,7 @@ fn same_event_matches() {
 }
 
 #[test]
-fn same_event_survives_unicode_folding() {
+fn same_event_survives_unicode_and_punctuation_folding() {
     let cases = [
         (
             "composed vs decomposed accent",
@@ -83,6 +83,12 @@ fn same_event_survives_unicode_folding() {
             "curly apostrophe vs none",
             "Bhavans Gymkhana Canteen",
             "Bhavan\u{2019}s Gymkhana Canteen",
+            true,
+        ),
+        (
+            "trailing punctuation after ampersand",
+            "Kyani & Co.",
+            "Kyani & Co",
             true,
         ),
     ];
