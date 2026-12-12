@@ -79,6 +79,12 @@ fn same_event_survives_unicode_folding() {
             "Scarlett House Cafe",
             true,
         ),
+        (
+            "curly apostrophe vs none",
+            "Bhavans Gymkhana Canteen",
+            "Bhavan\u{2019}s Gymkhana Canteen",
+            true,
+        ),
     ];
     for (name, a, b, expected) in cases {
         assert_eq!(same_event(a, b), expected, "{name}: {a} vs {b}");
