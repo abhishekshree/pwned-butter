@@ -2,7 +2,9 @@ use serde::{Deserialize, Serialize};
 use strum::{Display, EnumString};
 
 /// strum's snake_case keeps the DB value, serde name and prompt name in sync.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Display)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, EnumString, Display,
+)]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum ActionType {

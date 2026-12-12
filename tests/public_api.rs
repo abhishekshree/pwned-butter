@@ -58,22 +58,25 @@ fn same_event_matches() {
             false,
         ),
         ("exact short names match", "KFC", "kfc", true),
+    ];
+    for (name, a, b, expected) in cases {
+        assert_eq!(same_event(a, b), expected, "{name}: {a} vs {b}");
+    }
+}
+
+#[test]
+fn same_event_survives_unicode_folding() {
+    let cases = [
         (
-            "acronym plus venue-word drift matches",
-            "MCA BKC Club",
-            "Mumbai Cricket Association (BKC Facility)",
+            "composed vs decomposed accent",
+            "Scarlett House Caf\u{e9}",
+            "Scarlett House Cafe\u{301}",
             true,
         ),
         (
-            "shared generic words alone do not match",
-            "Cricket Club of India Canteen",
-            "Mumbai Cricket Association (BKC Facility)",
-            false,
-        ),
-        (
-            "acronym expands without a collapse pass",
-            "NSCI",
-            "National Sports Club of India",
+            "accent vs plain letter",
+            "Scarlett House Caf\u{e9}",
+            "Scarlett House Cafe",
             true,
         ),
     ];

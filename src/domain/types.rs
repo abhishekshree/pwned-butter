@@ -3,6 +3,8 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use strum::{EnumIter, IntoEnumIterator};
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
 
 use crate::error::Rejection;
 use crate::models::{ActionType, LlmAction, OutletType};
@@ -163,6 +165,30 @@ fn nonempty(v: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Dedup key for a name: lowercase, accent-free, punctuation collapsed to spaces.
+///
+/// The same "é" can be stored as one code point or as "e" plus a combining
+/// accent, and a report may drop the accent entirely. Folding both to "e"
+/// keeps those three spellings on the same key.
+fn normalize_name(name: &str) -> String {
+    name.to_lowercase()
+        .nfd()
+        .filter(|c| !is_combining_mark(*c))
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A report may append a locality ("Otters Club, Carter Road") to the name.
+fn extends(long: &str, short: &str) -> bool {
+    short.len() >= 6
+        && long
+            .strip_prefix(short)
+            .is_some_and(|rest| rest.starts_with(' '))
+}
+
 /// Outlet identity used to detect the same action across reports.
 ///
 /// Borrows the name, so a pre-check can build keys straight from DB rows.
@@ -186,7 +212,7 @@ impl<'a> EventKey<'a> {
         Self::new(&c.establishment, Some(c.city))
     }
 
-    /// Exact, containment for 6+ char names, or token/acronym match with a 3+ char word in common.
+    /// Exact name or an appended locality.
     pub fn matches(&self, other: &Self) -> bool {
         // A chain's outlets in different known cities are different events.
         // Comparing the enum keeps "Mumbai" and "Mumbai Suburban" equal.
@@ -195,70 +221,10 @@ impl<'a> EventKey<'a> {
         {
             return false;
         }
-        // Venue words that vary between reports of the same outlet.
-        const GENERIC_WORDS: [&str; 7] = [
-            "club",
-            "facility",
-            "canteen",
-            "restaurant",
-            "hotel",
-            "outlet",
-            "kitchen",
-        ];
-
-        fn tokens(s: &str) -> Vec<&str> {
-            s.split(|c: char| !c.is_alphanumeric())
-                .filter(|t| !t.is_empty())
-                .collect()
-        }
-
-        /// Exact word, or initials of a run of words; returns the matched length.
-        fn token_match_len(token: &str, content: &[&str], all: &[&str]) -> Option<usize> {
-            if content.contains(&token) {
-                return Some(token.len());
-            }
-            let mut rest = all;
-            let mut matched = 0;
-            for ch in token.chars() {
-                let index = rest.iter().position(|word| word.starts_with(ch))?;
-                matched += rest[index].len();
-                rest = &rest[index + 1..];
-            }
-            (matched > 0).then_some(matched)
-        }
-
-        let norm = |s: &str| -> String {
-            s.to_lowercase()
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|t| !t.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
-        let (a, b) = (norm(self.establishment), norm(other.establishment));
-        if a == b {
-            return true;
-        }
-        // Short-name containment is too loose ("KFC" everywhere).
-        if a.len().min(b.len()) >= 6 && (a.contains(&b) || b.contains(&a)) {
-            return true;
-        }
-        fn content<'a>(all: &[&'a str]) -> Vec<&'a str> {
-            all.iter()
-                .copied()
-                .filter(|t| !GENERIC_WORDS.contains(t))
-                .collect()
-        }
-        let (all_a, all_b) = (tokens(&a), tokens(&b));
-        let (content_a, content_b) = (content(&all_a), content(&all_b));
-        let side_matches = |from: &[&str], to_content: &[&str], to_all: &[&str]| {
-            let lengths: Vec<usize> = from
-                .iter()
-                .filter_map(|t| token_match_len(t, to_content, to_all))
-                .collect();
-            lengths.len() == from.len()
-                && lengths.iter().any(|&len| len >= 3)
-                && lengths.iter().sum::<usize>() >= 6
-        };
-        side_matches(&content_a, &content_b, &all_b) || side_matches(&content_b, &content_a, &all_a)
+        let (a, b) = (
+            normalize_name(self.establishment),
+            normalize_name(other.establishment),
+        );
+        a == b || extends(&a, &b) || extends(&b, &a)
     }
 }
