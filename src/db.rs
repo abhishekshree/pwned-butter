@@ -2,13 +2,14 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use anyhow::{Context, Result as AnyResult};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::json;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 
 use crate::config::Config;
 use crate::domain::{Candidate, CoveredCity, EventKey};
+use crate::models::ActionType;
 use crate::report::{RunReport, StoreOutcome};
 
 pub async fn pool(config: &Config) -> AnyResult<PgPool> {
@@ -43,31 +44,53 @@ const UPSERT_SQL: &str = "INSERT INTO actions (
             details = EXCLUDED.details,
             updated_at = now()";
 
+/// Same action type anywhere in the window, or a different type on the same
+/// day. Reopenings stay separate so a suspension is not swallowed.
+fn same_event_scope(
+    candidate_type: ActionType,
+    candidate_date: NaiveDate,
+    row_type: &str,
+    row_date: NaiveDate,
+) -> bool {
+    if row_type == candidate_type.to_string() {
+        return true;
+    }
+    if candidate_type == ActionType::Reopened || row_type == ActionType::Reopened.to_string() {
+        return false;
+    }
+    row_date == candidate_date
+}
+
 /// `EventKey` is the dedup authority; the SQL EXCLUDE constraint is the backstop.
 pub(crate) async fn upsert_actions(pool: &PgPool, rows: &[Candidate]) -> AnyResult<StoreOutcome> {
     let mut tx = pool.begin().await?;
     let mut outcome = StoreOutcome::default();
     for r in rows {
-        // One event per outlet AND action type, so a reopening is not swallowed.
         // ±10 pre-check vs SQL's ±5 daterange: a narrower check misses conflicts and aborts the tx.
         let key = EventKey::from_candidate(r);
-        let candidates: Vec<(String, Option<String>)> = sqlx::query(
-            "SELECT establishment, city FROM actions
-                 WHERE action_date BETWEEN $1 - 10 AND $1 + 10
-                   AND action_type = $2",
+        let candidates: Vec<(String, Option<String>, String, NaiveDate)> = sqlx::query(
+            "SELECT establishment, city, action_type, action_date FROM actions
+                 WHERE action_date BETWEEN $1 - 10 AND $1 + 10",
         )
         .bind(r.action_date)
-        .bind(r.action_type.to_string())
         .fetch_all(&mut *tx)
         .await?
         .into_iter()
-        .filter_map(|row| Some((row.try_get(0).ok()?, row.try_get(1).ok()?)))
-        .collect();
-        if candidates.iter().any(|(name, city)| {
-            key.matches(&EventKey::new(
-                name,
-                city.as_deref().and_then(CoveredCity::parse),
+        .filter_map(|row| {
+            Some((
+                row.try_get(0).ok()?,
+                row.try_get(1).ok()?,
+                row.try_get(2).ok()?,
+                row.try_get(3).ok()?,
             ))
+        })
+        .collect();
+        if candidates.iter().any(|(name, city, row_type, row_date)| {
+            same_event_scope(r.action_type, r.action_date, row_type, *row_date)
+                && key.matches(&EventKey::new(
+                    name,
+                    city.as_deref().and_then(CoveredCity::parse),
+                ))
         }) {
             outcome.skipped += 1;
             continue;
@@ -142,3 +165,7 @@ pub(crate) async fn fail_run(pool: &PgPool, run_id: i64, error: &str) -> AnyResu
     .await?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "db_test.rs"]
+mod tests;

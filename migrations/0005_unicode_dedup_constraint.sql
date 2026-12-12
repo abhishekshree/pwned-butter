@@ -16,3 +16,12 @@ ALTER TABLE actions ADD CONSTRAINT actions_no_dupe_events
         (coalesce(lower(city), '')) WITH =,
         daterange(action_date - 5, action_date + 5, '[]') WITH &&
     );
+
+-- Reports label the same raid as a suspension or a stop-business order. Two
+-- labels on the same day are one event unless one of them is a reopening.
+ALTER TABLE actions ADD CONSTRAINT actions_no_dupe_same_day
+    EXCLUDE USING gist (
+        (normalize(lower(establishment), NFC)) WITH =,
+        (coalesce(lower(city), '')) WITH =,
+        action_date WITH =
+    ) WHERE (action_type <> 'reopened');
