@@ -183,12 +183,30 @@ fn normalize_name(name: &str) -> String {
         .join(" ")
 }
 
-/// A report may append a locality ("Otters Club, Carter Road") to the name.
+/// Words a report appends as the venue type, not as part of the outlet's identity.
+const VENUE_WORDS: &[&str] = &[
+    "restaurant",
+    "hotel",
+    "cafe",
+    "caterer",
+    "eatery",
+    "bakery",
+    "dhaba",
+    "mess",
+    "kitchen",
+];
+
+fn venue_words(rest: &str) -> bool {
+    rest.split_whitespace().all(|w| VENUE_WORDS.contains(&w))
+}
+
+/// A report may append a locality ("Otters Club, Carter Road") or a venue type
+/// ("Torii restaurant") to the name. A short brand still matches a pure venue
+/// suffix, but never a branch ("KFC Andheri").
 fn extends(long: &str, short: &str) -> bool {
-    short.len() >= 6
-        && long
-            .strip_prefix(short)
-            .is_some_and(|rest| rest.starts_with(' '))
+    long.strip_prefix(short)
+        .filter(|rest| rest.starts_with(' '))
+        .is_some_and(|rest| short.len() >= 6 || venue_words(rest))
 }
 
 /// Outlet identity used to detect the same action across reports.

@@ -57,6 +57,12 @@ fn same_event_matches() {
             "KFC Andheri",
             false,
         ),
+        (
+            "venue-type suffix on a short name",
+            "Torii restaurant",
+            "Torii",
+            true,
+        ),
         ("exact short names match", "KFC", "kfc", true),
     ];
     for (name, a, b, expected) in cases {
