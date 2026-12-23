@@ -38,6 +38,7 @@ export function SupplyToggle({
           );
         });
       }}
+      aria-label={`Include quick-commerce dark stores and warehouses, ${formatNumber(total)} records`}
       title="Include quick-commerce dark stores and warehouses"
       className="inline-flex cursor-pointer items-center gap-2 rounded-sm py-1 -my-1 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
     >
@@ -54,8 +55,10 @@ export function SupplyToggle({
           )}
         />
       </span>
-      <span>Quick commerce</span>
-      <span className="tabular-nums">{formatNumber(total)}</span>
+      <span className="whitespace-nowrap">Supply chain</span>
+      <span className="min-w-6 rounded-full bg-muted px-1.5 py-0.5 text-center text-[10px] font-medium tabular-nums text-foreground">
+        {formatNumber(total)}
+      </span>
     </button>
   );
 }
