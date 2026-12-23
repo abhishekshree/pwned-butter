@@ -2,7 +2,7 @@
 
 ## Rust code review
 
-Any review of Rust code in this repo must load the `rust` skill (global, ID `rust`) and follow `references/review.md`: every review group gets a verdict (VIOLATED / OK / N/A with evidence), and the mechanical checks are greps over the whole target. Sampling is not a review.
+Any review of Rust code in this repo must load the global `rust` skill (`/home/shree/.agents/skills/rust/SKILL.md`) and follow its review guide at `/home/shree/.agents/skills/rust/references/review.md`: every review group gets a verdict (VIOLATED / OK / N/A with evidence), and the mechanical checks are greps over the whole target. Sampling is not a review.
 
 - Run `cargo clippy --all-targets -- -D warnings` and `cargo test` first, because CI fails on any warning.
 - Cite `file:line` for every finding.
