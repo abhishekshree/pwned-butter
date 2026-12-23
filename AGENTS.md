@@ -2,7 +2,7 @@
 
 ## Rust code review
 
-Any review of Rust code in this repo must load the `idiomatic-rust` skill (global, ID `idiomatic-rust`) and complete its coverage contract: all 15 patterns and all 23 checklist items, each with a verdict. Sampling a few patterns is not a review.
+Any review of Rust code in this repo must load the `rust` skill (global, ID `rust`) and follow `references/review.md`: every review group gets a verdict (VIOLATED / OK / N/A with evidence), and the mechanical checks are greps over the whole target. Sampling is not a review.
 
 - Run `cargo clippy --all-targets -- -D warnings` and `cargo test` first, because CI fails on any warning.
 - Cite `file:line` for every finding.
