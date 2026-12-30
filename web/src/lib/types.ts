@@ -27,30 +27,12 @@ export type ActionRow = {
 export type DimCount = { key: string; n: number };
 
 export type RunSummary = {
-  id: number;
-  started_at: string;
-  finished_at: string | null;
-  status: string;
-  articles_seen: number;
-  articles_new: number;
-  actions_upserted: number;
-  llm_calls: number;
-  error: string | null;
+  finished_at: string;
+  writes: number;
+  complete: boolean;
 };
 
-export type Stats = {
-  totalActions: number;
-  lastRun: RunSummary | null;
-  byStatus: DimCount[];
-  byActionType: DimCount[];
-  byCity: DimCount[];
-  byArea: DimCount[];
-  dateRange: { from: string; to: string; days: number } | null;
-};
-
-export type OutletScope = "local" | "quick_commerce" | "warehouse" | "all";
-
-export type ScopeCounts = Record<OutletScope, number>;
+export type OutletScope = "local" | "all";
 
 export type Filters = {
   brand?: string;

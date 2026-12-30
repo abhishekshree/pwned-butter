@@ -6,18 +6,17 @@ import { useRouter } from "next/navigation";
 import { cn } from "@/lib/utils";
 import { formatNumber } from "@/lib/format";
 import { buildHref } from "@/lib/href";
-import type { Filters, ScopeCounts } from "@/lib/types";
+import type { Filters } from "@/lib/types";
 
 export function SupplyToggle({
   filters,
-  counts,
+  total,
 }: {
   filters: Filters;
-  counts: ScopeCounts;
+  total: number;
 }) {
   const router = useRouter();
   const checked = filters.scope === "all";
-  const total = counts.quick_commerce + counts.warehouse;
   const [on, setOn] = useOptimistic(checked);
   const [pending, startTransition] = useTransition();
 
@@ -27,7 +26,7 @@ export function SupplyToggle({
       role="switch"
       aria-checked={on}
       aria-busy={pending}
-      disabled={total === 0}
+      disabled={!checked && total === 0}
       onClick={() => {
         const next = !on;
         startTransition(() => {

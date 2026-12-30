@@ -16,7 +16,7 @@ import { ThemeToggle } from "@/components/theme-toggle";
 import { buttonVariants } from "@/components/ui/button";
 import { formatDateTime, formatNumber } from "@/lib/format";
 import { buildHref } from "@/lib/href";
-import { getScopeCounts, getStats, listActions } from "@/lib/queries";
+import { getStats, listActions } from "@/lib/queries";
 import type { Filters, OutletScope } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -60,23 +60,16 @@ export default async function Home({
   const href = buildHref(filters);
   const hasFilters = href !== "/";
 
+  const query = {
+    ...filters,
+    city: filters.city === "statewide" ? undefined : filters.city,
+  };
   let stats;
-  let data: { total: number; actions: import("@/lib/types").ActionRow[] };
-  let scopeCounts: import("@/lib/types").ScopeCounts;
+  let actions;
   try {
-    [stats, data, scopeCounts] = await Promise.all([
-      getStats(),
-      listActions(
-        {
-          ...filters,
-          city: filters.city === "statewide" ? undefined : filters.city,
-        },
-        { limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE },
-      ),
-      getScopeCounts({
-        ...filters,
-        city: filters.city === "statewide" ? undefined : filters.city,
-      }),
+    [stats, actions] = await Promise.all([
+      getStats(query),
+      listActions(query, { limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE }),
     ]);
   } catch (error) {
     console.error("Dashboard query failed", error);
@@ -100,10 +93,9 @@ export default async function Home({
     );
   }
 
-  const total = data.total;
+  const { total, supplyMatches, lastRun } = stats;
   const totalPages = Math.ceil(total / PAGE_SIZE) || 1;
   const hasMore = page * PAGE_SIZE < total;
-  const supplyMatches = scopeCounts.quick_commerce + scopeCounts.warehouse;
 
   return (
     <>
@@ -148,15 +140,16 @@ export default async function Home({
               The food safety record
             </h1>
             <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted-foreground text-pretty">
-              FDA enforcement actions across Maharashtra, sourced from public
-              reporting.
+              Each entry records an FDA action reported in the news. A suspension
+              and a later reopening appear separately.
             </p>
-            {stats.lastRun?.finished_at ? (
+            {lastRun ? (
               <p className="mt-3 text-[11px] tabular-nums text-muted-foreground">
-                Updated {formatDateTime(stats.lastRun.finished_at)}
-                {stats.dateRange
-                  ? `, ${stats.dateRange.days} days of records`
-                  : null}
+                {lastRun.complete ? "Last check" : "Incomplete check"}{" "}
+                {formatDateTime(lastRun.finished_at)}
+                {lastRun.complete
+                  ? ` · ${lastRun.writes} ${lastRun.writes === 1 ? "record" : "records"} added statewide`
+                  : " · Some reports may be missing"}
               </p>
             ) : null}
           </section>
@@ -177,7 +170,7 @@ export default async function Home({
                 Enforcement ledger
               </h2>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                <SupplyToggle filters={filters} counts={scopeCounts} />
+                <SupplyToggle filters={filters} total={supplyMatches} />
                 <p className="text-xs tabular-nums text-muted-foreground">
                   {formatNumber(total)} {total === 1 ? "record" : "records"}
                   {hasFilters ? " found" : ""}
@@ -194,8 +187,8 @@ export default async function Home({
             </div>
 
             <div id="list" className="scroll-mt-24">
-              {data.actions.length ? (
-                <ActionLedger actions={data.actions} />
+              {actions.length ? (
+                <ActionLedger actions={actions} />
               ) : (
                 <div className="rounded-lg border border-dashed border-border bg-card/60 px-6 py-12 text-center">
                   <Shield
@@ -238,7 +231,7 @@ export default async function Home({
 
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
               <p className="text-xs tabular-nums text-muted-foreground">
-                {data.actions.length
+                {actions.length
                   ? `Showing ${(page - 1) * PAGE_SIZE + 1}–${Math.min(page * PAGE_SIZE, total)} of ${formatNumber(total)}`
                   : "No actions to show"}
               </p>

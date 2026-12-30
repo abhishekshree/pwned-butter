@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 const TILES = [
   { status: undefined, label: "All actions", key: "all", tone: "text-foreground" },
   { status: "suspended", label: "Suspended", key: "suspended", tone: "text-status-suspended" },
-  { status: "active", label: "Notices", key: "active", tone: "text-status-notice" },
+  { status: "active", label: "Other actions", key: "active", tone: "text-status-notice" },
   { status: "reopened", label: "Reopened", key: "reopened", tone: "text-status-reopened" },
 ] as const;
 
@@ -78,7 +78,7 @@ export function StatFilters({
         })}
       </div>
       <p className="mt-2 text-[11px] text-muted-foreground">
-        Figures cover all Maharashtra. Select one to filter.
+        Counts reflect your search, location and supply chain filters.
       </p>
     </div>
   );
