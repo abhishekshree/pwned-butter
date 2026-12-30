@@ -116,3 +116,21 @@ fn same_chain_in_different_cities_is_not_the_same_event() {
     assert!(pune.matches(&EventKey::new("BigBasket", None)));
     assert!(EventKey::new("BigBasket", None).matches(&nerul));
 }
+
+#[test]
+fn spelling_variants_match_without_merging_distinct_names() {
+    for (left, right) in [
+        ("A.N.B. Milk & Mava Centre", "ANB Milk and Mava Centre"),
+        ("Shams Wafer & Farsan", "Shams Wafer and Farsan"),
+        ("Guru Nanak Dairy and Sweets", "Gurunanak Dairy and Sweets"),
+        ("Bikaner Sweet & Namkeen", "Bikaner Sweets and Namkeen"),
+        ("Leopold’s Cafe", "Leopold Cafe"),
+    ] {
+        assert!(same_event(left, right), "{left} vs {right}");
+    }
+    assert!(!same_event(
+        "Maa Karachi Sweets Mart",
+        "Mohan Karachi Sweets Mart"
+    ));
+    assert!(!same_event("A & B Cafe", "AB Cafe"));
+}

@@ -178,12 +178,18 @@ fn nonempty(v: Option<&str>) -> Option<String> {
 /// "Bhavan's" and "Bhavans" also land on it.
 fn normalize_name(name: &str) -> String {
     name.to_lowercase()
+        .replace('&', " and ")
         .nfd()
         .filter(|c| !matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{02bc}'))
         .filter(|c| !is_combining_mark(*c))
         .map(|c| if c.is_alphanumeric() { c } else { ' ' })
         .collect::<String>()
         .split_whitespace()
+        .map(|word| match word {
+            "sweets" => "sweet",
+            "restaurants" => "restaurant",
+            other => other,
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -250,6 +256,19 @@ impl<'a> EventKey<'a> {
             normalize_name(self.establishment),
             normalize_name(other.establishment),
         );
-        a == b || extends(&a, &b) || extends(&b, &a)
+        if a == b || extends(&a, &b) || extends(&b, &a) {
+            return true;
+        }
+        // Limit spacing and possessive variants to full multi-word names.
+        if !a.contains(' ') || !b.contains(' ') {
+            return false;
+        }
+        if a.replace(' ', "") == b.replace(' ', "") {
+            return true;
+        }
+        let without_possessive = |name: &str| {
+            normalize_name(&name.to_lowercase().replace("’s ", " ").replace("'s ", " "))
+        };
+        without_possessive(self.establishment) == without_possessive(other.establishment)
     }
 }
