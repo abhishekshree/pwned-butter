@@ -7,11 +7,17 @@
 
 Is the Mumbai butter real? A live tracker of Maharashtra FDA food-safety enforcement: licence suspensions, stop-business orders, seals, seizures and re-openings at restaurants, hotels, dhabas and dark stores.
 
-The FDA publishes no machine-readable list, so a scheduled job builds the records daily from Google News RSS. Groq's Qwen model pulls structured entries out of the articles and stores each one in Postgres with a link to its source.
+The FDA publishes no machine-readable list, so a scheduled job builds the records daily from Bing News RSS. Groq's Qwen model pulls structured entries out of the articles and stores each one in Postgres with a link to its source.
 
 ## How it works
 
-Every day at 06:00 UTC a GitHub Action runs a Rust job that reads targeted Google News RSS searches over an overlapping 72-hour window, prioritises explicit enforcement reports, extracts the article text, and has Qwen turn it into structured records (establishment, action, date). Records are upserted into Neon, deduplicated on source article, establishment, event window and name heuristics. Each run is logged, so the pipeline stays auditable.
+GitHub Actions schedules the scraper at 06:00 UTC. Bing News RSS has no fixed lookback here. The scraper filters recent URLs before ranking up to 100 stories, checks redirects, then sends headlines to Groq. Extraction gets up to four articles per batch. It requires an action date. An undated story can be missed.
+
+A report is evidence for an event. Multiple reports can describe one suspension. A reopening is a separate event. The current matcher compares outlet name and city, then checks the same action within ten days or different non-reopening labels on the same day. It can still confuse branches or miss aliases.
+
+The scraper remembers URLs from completed batches for 21 days, even when they yield no action. Changes at the same URL can be missed during that time. Check `fetch_runs.status`, `actions_upserted` (inserted rows), and `details` (skipped duplicates, rejected candidates and model failures). Zero inserts alone does not imply failure.
+
+See the [data review](docs/data-review.md) for evidence and limitations.
 
 The Next.js dashboard reads straight from Neon over HTTP. Every filter combination is a shareable URL, e.g. `/?brand=Domino's&city=Mumbai&status=suspended`.
 
@@ -34,7 +40,9 @@ cargo run --bin migrate
 cargo run --bin local_scrape
 ```
 
-The LLM is Groq. Set `GROQ_API_KEY`; `GROQ_MODEL` and `GROQ_FALLBACKS` override the defaults. Groq gets plain JSON output because it rejects top-level array schemas.
+Use a Groq free plan key for `GROQ_API_KEY`. The default order is Qwen then GPT-OSS, configurable via `GROQ_MODEL` and `GROQ_FALLBACKS`. Check [free plan limits](https://console.groq.com/docs/rate-limits) before changing models. The scraper cannot enforce account billing settings.
+
+Each triage call takes up to 40 headlines. Extraction shares 9,000 characters of article text across up to four stories. These caps reduce token use but cannot guarantee a batch fits. Failed batches remain eligible on later runs while their URLs are in the feed.
 
 Tests (what CI runs) via [cargo-nextest](https://nexte.st):
 
