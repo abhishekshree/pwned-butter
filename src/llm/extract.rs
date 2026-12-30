@@ -15,12 +15,12 @@ pub const SYSTEM_PROMPT: &str = include_str!("../prompts/system.txt");
 const EXTRACT_BATCH_SIZE: usize = 4;
 /// One window per call keeps both the input and output token limits clear.
 const TPM_PAUSE: Duration = Duration::from_secs(60);
-// ponytail: serial calls avoid concurrent bursts tripping the same window.
 
 use super::genai::{self, ExtractOptions};
 use super::triage::Verdict;
 
 /// The result of an LLM run, including degradation the caller must not ignore.
+#[derive(Debug)]
 pub struct Extraction {
     pub candidates: Vec<Candidate>,
     pub metrics: RunMetrics,
@@ -90,7 +90,6 @@ async fn triage<'a>(
     }
     let Some(verdicts) = verdicts else {
         metrics.triage_failures += 1;
-        warn!("dropping triage after all providers failed");
         return Ok((Vec::new(), metrics));
     };
 
@@ -98,11 +97,7 @@ async fn triage<'a>(
     let mut seen: HashSet<&str> = HashSet::new();
     for verdict in verdicts {
         let Some(item) = verdict_article(items, &verdict) else {
-            warn!(
-                index = verdict.source_index,
-                "triage verdict index out of range"
-            );
-            continue;
+            anyhow::bail!("triage index {} out of range", verdict.source_index);
         };
         if seen.insert(item.url.as_str()) {
             debug!(url = %item.url, reason = ?verdict.reason, "triage kept item");
@@ -183,7 +178,7 @@ pub(crate) async fn extract(config: &Config, items: &[Article]) -> AnyResult<Ext
             "record"
         );
     }
-    let degraded = metrics.triage_failures > 0 || metrics.extraction_failures > 0;
+    let degraded = metrics.extraction_failures > 0;
     Ok(Extraction {
         candidates,
         metrics,

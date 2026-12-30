@@ -100,7 +100,12 @@ impl Candidate {
             .action_date
             .as_deref()
             .and_then(|raw| NaiveDate::parse_from_str(raw.trim(), "%Y-%m-%d").ok())
-            .or_else(|| article.published.map(|date| date.date_naive()))
+            // RSS timestamps are UTC, but the outlet's calendar day is in India.
+            .filter(|date| {
+                article.published.is_none_or(|published| {
+                    *date <= (published + chrono::Duration::minutes(330)).date_naive()
+                })
+            })
             .ok_or(Rejection::NoActionDate)?;
         let details = nonempty(action.details.as_deref());
 

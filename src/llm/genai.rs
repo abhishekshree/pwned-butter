@@ -126,16 +126,13 @@ pub(crate) async fn triage_batch(
     (text.and_then(|text| parse_verdicts(&text)), calls)
 }
 
-/// The model returns chunk-local indices; `absolute` resolves them and drops out-of-range values.
-pub(crate) async fn extract_batch<'a>(
-    client: &Client,
-    chunk: &[&'a Article],
-    opts: &ExtractOptions<'_>,
-) -> (AnyResult<Vec<(&'a Article, LlmAction)>>, usize) {
+fn extraction_payload(chunk: &[&Article]) -> Value {
     let items: Vec<Value> = chunk
         .iter()
-        .map(|item| {
+        .enumerate()
+        .map(|(index, item)| {
             json!({
+                "sourceIndex": index,
                 "title": item.title,
                 "source": item.source,
                 "published": item.published,
@@ -143,10 +140,16 @@ pub(crate) async fn extract_batch<'a>(
             })
         })
         .collect();
-    let user = match serde_json::to_string(&json!({"items": items})) {
-        Ok(user) => user,
-        Err(error) => return (Err(error).context("serialize news batch"), 0),
-    };
+    json!({"items": items})
+}
+
+/// The model returns chunk-local indices; `absolute` validates them before accepting a batch.
+pub(crate) async fn extract_batch<'a>(
+    client: &Client,
+    chunk: &[&'a Article],
+    opts: &ExtractOptions<'_>,
+) -> (AnyResult<Vec<(&'a Article, LlmAction)>>, usize) {
+    let user = extraction_payload(chunk).to_string();
     let request =
         ChatRequest::from_system(SYSTEM_PROMPT).append_message(ChatMessage::user(user.clone()));
     let options = json_options(8192);
@@ -158,7 +161,7 @@ pub(crate) async fn extract_batch<'a>(
         calls += used;
         match text
             .and_then(|text| parse_llm_text(&text))
-            .map(|actions| absolute(actions, chunk))
+            .and_then(|actions| absolute(actions, chunk))
         {
             Ok(actions) => return (Ok(actions), calls),
             Err(error) => {
@@ -170,18 +173,17 @@ pub(crate) async fn extract_batch<'a>(
     (Err(last_error), calls)
 }
 
-fn absolute<'a>(actions: Vec<LlmAction>, chunk: &[&'a Article]) -> Vec<(&'a Article, LlmAction)> {
+fn absolute<'a>(
+    actions: Vec<LlmAction>,
+    chunk: &[&'a Article],
+) -> AnyResult<Vec<(&'a Article, LlmAction)>> {
     actions
         .into_iter()
-        .filter_map(|action| {
-            let Some(article) = chunk.get(action.source_index) else {
-                warn!(
-                    index = action.source_index,
-                    "extraction result index out of range"
-                );
-                return None;
-            };
-            Some((*article, action))
+        .map(|action| {
+            let article = chunk
+                .get(action.source_index)
+                .context("extraction source index out of range")?;
+            Ok((*article, action))
         })
         .collect()
 }
@@ -199,24 +201,14 @@ pub(crate) fn parse_llm_text(text: &str) -> AnyResult<Vec<LlmAction>> {
         Value::Object(map) => ["actions", "records", "items", "data"]
             .iter()
             .find_map(|key| map.get(*key).and_then(Value::as_array).cloned())
-            .or_else(|| map.values().find_map(Value::as_array).cloned())
             .ok_or_else(|| {
                 anyhow::anyhow!("expected JSON array or object with array of actions/records")
             })?,
         _ => anyhow::bail!("unexpected LLM response shape"),
     };
-    let mut actions = Vec::with_capacity(raw.len());
-    for value in raw {
-        match serde_json::from_value(value.clone()) {
-            Ok(action) => actions.push(action),
-            Err(error) => warn!(
-                error = %format!("{error:#}"),
-                record = %truncate(&value.to_string(), 200),
-                "dropping invalid LLM record"
-            ),
-        }
-    }
-    Ok(actions)
+    raw.into_iter()
+        .map(|value| serde_json::from_value(value).context("invalid extraction record"))
+        .collect()
 }
 
 pub(crate) fn sanitize_action(mut action: LlmAction) -> LlmAction {

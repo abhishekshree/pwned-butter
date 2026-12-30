@@ -70,7 +70,7 @@ fn sanitizes_strings_and_limits_lists() {
 }
 
 #[test]
-fn attaches_source_articles_and_drops_out_of_range() {
+fn attaches_source_articles_and_rejects_out_of_range() {
     let first = article("first");
     let second = article("second");
     let chunk: Vec<&Article> = vec![&first, &second];
@@ -85,16 +85,17 @@ fn attaches_source_articles_and_drops_out_of_range() {
             establishment: "A".into(),
             ..Default::default()
         },
-        LlmAction {
-            source_index: 7,
-            establishment: "out of range".into(),
-            ..Default::default()
-        },
     ];
 
-    let result = absolute(actions, &chunk);
-
-    assert_eq!(result.len(), 2, "out-of-range index is dropped");
+    let result = absolute(actions, &chunk).expect("both sources exist");
+    let invalid = LlmAction {
+        source_index: 7,
+        ..Default::default()
+    };
+    assert!(
+        absolute(vec![invalid], &chunk).is_err(),
+        "unknown sources must fail the batch"
+    );
     assert!(
         eq(result[0].0, &second),
         "chunk-local index 1 resolves to the second article"
@@ -107,4 +108,18 @@ fn attaches_source_articles_and_drops_out_of_range() {
     );
     assert_eq!(result[1].1.establishment, "A");
     assert_eq!(result[1].1.source_index, 0, "wire index is left untouched");
+}
+
+#[test]
+fn malformed_extraction_is_not_a_successful_empty_result() {
+    assert!(parse_llm_text(r#"[{"establishment":"Torii"}]"#).is_err());
+    assert!(parse_llm_text("[]").expect("valid empty result").is_empty());
+}
+
+#[test]
+fn extraction_explicitly_numbers_sources_in_each_batch() {
+    let batch = extraction_payload(&[&article("order"), &article("reopening")]);
+    assert_eq!(batch["items"][0]["sourceIndex"], 0);
+    assert_eq!(batch["items"][1]["sourceIndex"], 1);
+    assert_eq!(batch["items"][1]["title"], "reopening");
 }

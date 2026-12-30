@@ -7,7 +7,7 @@ pub enum Rejection {
     OutOfScopeCity,
     #[error("no establishment named")]
     NoEstablishment,
-    #[error("no reported or publication date")]
+    #[error("missing, invalid or post-publication action date")]
     NoActionDate,
     #[error("quote-led establishment")]
     QuoteLedEstablishment,

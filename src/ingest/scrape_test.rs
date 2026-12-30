@@ -103,3 +103,26 @@ fn compliance_score_keeps_only_0_to_100() {
         assert_eq!(candidate.compliance_score, expected, "{name}: {score:?}");
     }
 }
+
+#[test]
+fn publication_cannot_date_an_undated_shutdown() {
+    for date in [None, Some("not a date"), Some("2026-12-24")] {
+        let mut record = action();
+        record.action_date = date.map(str::to_owned);
+        assert_eq!(
+            Candidate::try_new(record, &article(published())).err(),
+            Some(Rejection::NoActionDate),
+            "a missing, malformed or later date {date:?} cannot establish a past order"
+        );
+    }
+}
+
+#[test]
+fn late_utc_publication_allows_the_next_indian_calendar_day() {
+    let mut record = action();
+    record.action_date = Some("2026-12-23".into());
+    record.action_type = ActionType::Reopened;
+    let published = Utc.with_ymd_and_hms(2026, 12, 22, 19, 0, 0).single();
+    let result = Candidate::try_new(record, &article(published)).expect("already Dec 23 in India");
+    assert_eq!(result.action_type, ActionType::Reopened);
+}

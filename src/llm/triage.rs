@@ -1,7 +1,5 @@
-use anyhow::{Result as AnyResult, anyhow};
+use anyhow::{Context, Result as AnyResult};
 use serde::Deserialize;
-use serde_json::Value;
-use tracing::warn;
 
 use super::extract::strip_code_fences;
 
@@ -17,21 +15,7 @@ pub(crate) struct Verdict {
 
 pub(crate) fn parse_verdicts(text: &str) -> AnyResult<Vec<Verdict>> {
     let text = strip_code_fences(text);
-    let parsed: Value = serde_json::from_str(&text)
-        .map_err(|error| anyhow!("triage returned invalid JSON: {error}"))?;
-    let raw = parsed
-        .as_array()
-        .ok_or_else(|| anyhow!("triage response is not a JSON array"))?;
-    Ok(raw
-        .iter()
-        .filter_map(|value| match serde_json::from_value(value.clone()) {
-            Ok(verdict) => Some(verdict),
-            Err(error) => {
-                warn!(error = %error, "dropping invalid triage verdict");
-                None
-            }
-        })
-        .collect())
+    serde_json::from_str(&text).context("invalid triage verdicts")
 }
 
 #[cfg(test)]

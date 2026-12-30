@@ -17,7 +17,9 @@ An item qualifies only when ALL FOUR conditions hold:
    sweet shop", "five outlets" or "nine restaurants" are NOT named outlets.
 2. CONCRETE ACTION. The headline states a licence suspension, cancellation or
    revocation; a stop-business or closure order; an improvement notice; a
-   sealing; a seizure; or an FDA inspection/raid that cites violations.
+   sealing; a seizure; an FDA inspection/raid that cites violations; or an actual
+   reopening after enforcement. Skip court updates and retrospectives that
+   merely repeat a past order.
    Plans, announcements, drives, interviews, profiles, "awaits reply",
    "seeks explanation", "notice issued" with replies still pending, and
    future programmes do NOT qualify.
