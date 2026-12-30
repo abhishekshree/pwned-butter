@@ -22,7 +22,7 @@ pub(crate) const MAX_ITEMS: usize = 100;
 const FETCH_CONCURRENCY: usize = 8;
 /// One huge publisher page can OOM the run before the snippet is truncated.
 const MAX_ARTICLE_BYTES: u64 = 5 * 1024 * 1024;
-// Google 503s when all queries hit from one IP at once.
+// Limit concurrent requests to the same RSS host.
 const RSS_CONCURRENCY: usize = 4;
 
 fn news_url(query: &str) -> String {
@@ -201,64 +201,39 @@ fn select_for_enrichment(
     items
 }
 
-static OG_TITLE_SEL: OnceLock<Selector> = OnceLock::new();
-static TITLE_SEL: OnceLock<Selector> = OnceLock::new();
-static H1_SEL: OnceLock<Selector> = OnceLock::new();
-static P_SEL: OnceLock<Selector> = OnceLock::new();
-
-fn first_text(html: &Html, sel: &Selector) -> Option<String> {
-    html.select(sel)
-        .next()
-        .map(|e| e.text().collect::<String>())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-}
-
 fn extract_snippet(document: &str) -> Option<String> {
+    // The RSS headline travels separately. Spend the text budget on evidence.
+    static BODY: OnceLock<Selector> = OnceLock::new();
+    let selector = BODY.get_or_init(|| {
+        Selector::parse(
+            "p, article li, article tr, [itemprop=articleBody] li, [itemprop=articleBody] tr",
+        )
+        .expect("static news body selector")
+    });
     let html = Html::parse_document(document);
-    let og_title =
-        OG_TITLE_SEL.get_or_init(|| Selector::parse("meta[property='og:title']").expect("static"));
-    let title_sel = TITLE_SEL.get_or_init(|| Selector::parse("title").expect("static"));
-    let h1_sel = H1_SEL.get_or_init(|| Selector::parse("h1").expect("static"));
-    let p_sel = P_SEL.get_or_init(|| Selector::parse("p").expect("static"));
-
-    let mut title = html
-        .select(og_title)
-        .next()
-        .and_then(|e| e.value().attr("content"))
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| first_text(&html, title_sel))
-        .or_else(|| first_text(&html, h1_sel));
-
-    let mut paras: Vec<String> = html
-        .select(p_sel)
-        .filter_map(|e| {
-            let t = e.text().collect::<String>();
-            let t = t.trim();
-            (t.len() >= 40).then(|| t.to_string())
-        })
-        .collect();
-    // Roundups put the full outlet list after the opening paragraphs.
-    paras.truncate(30);
-
-    if title.is_none() && paras.is_empty() {
-        return None;
-    }
-    let mut body = title.take().unwrap_or_default();
-    if !paras.is_empty() {
-        if !body.is_empty() {
-            body.push('\n');
+    let mut body = String::new();
+    for element in html.select(selector) {
+        let line = element
+            .text()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if line.is_empty() || (element.value().name() == "p" && line.len() < 20) {
+            continue;
         }
-        body.push_str(&paras.join(" "));
+        if !body.is_empty() {
+            body.push(' ');
+        }
+        body.push_str(&line);
+        if body.len() >= 12_000 {
+            break;
+        }
     }
-    if body.chars().count() > 12_000 {
-        body = body.chars().take(12_000).collect();
-    }
-    if body.to_lowercase().starts_with("google news") || body.trim().is_empty() {
+    if body.to_lowercase().starts_with("google news") {
         return None;
     }
-    Some(body)
+    (body.chars().count() >= 40).then(|| body.chars().take(12_000).collect())
 }
 
 struct FetchedArticle {
@@ -302,7 +277,9 @@ fn fallback_snippet(item: &Article) -> Option<String> {
 
 fn canonical(item: &Article, fetched: Option<FetchedArticle>) -> (String, Option<String>) {
     match fetched {
-        Some(FetchedArticle { final_url, snippet }) => (final_url, snippet),
+        Some(FetchedArticle { final_url, snippet }) => {
+            (final_url, snippet.or_else(|| fallback_snippet(item)))
+        }
         None => (item.url.clone(), fallback_snippet(item)),
     }
 }
@@ -313,7 +290,7 @@ pub(crate) async fn enrich(
     items: Vec<Article>,
     seen: &HashSet<String>,
     max_items: usize,
-) -> Vec<Article> {
+) -> AnyResult<Vec<Article>> {
     let available = items.len();
     let items = select_for_enrichment(items, seen, max_items);
     info!(
@@ -334,7 +311,15 @@ pub(crate) async fn enrich(
         .collect();
     let results = fan_out(FETCH_CONCURRENCY, jobs).await;
 
+    collect_articles(results, seen)
+}
+
+fn collect_articles(
+    results: Vec<(Article, AnyResult<FetchedArticle>)>,
+    seen: &HashSet<String>,
+) -> AnyResult<Vec<Article>> {
     let mut out: Vec<Article> = Vec::with_capacity(results.len());
+    let mut unreadable = 0;
     let mut urls: HashSet<String> = HashSet::new();
     for (item, res) in results {
         let fetched = match res {
@@ -345,11 +330,12 @@ pub(crate) async fn enrich(
             }
         };
         let (url, snippet) = canonical(&item, fetched);
-        if snippet.is_none() {
-            warn!("skipping headline-only article ({})", item.url);
+        if urls.contains(&url) || seen.contains(&url) {
             continue;
         }
-        if urls.contains(&url) || seen.contains(&url) {
+        if snippet.is_none() {
+            unreadable += 1;
+            warn!("skipping headline-only article ({})", item.url);
             continue;
         }
         urls.insert(url.clone());
@@ -359,12 +345,16 @@ pub(crate) async fn enrich(
             ..item
         });
     }
+    anyhow::ensure!(
+        unreadable == 0 || !out.is_empty(),
+        "no usable article text for {unreadable} unseen stories"
+    );
     out.sort_by(|a, b| {
         b.published
             .unwrap_or(DateTime::<Utc>::MIN_UTC)
             .cmp(&a.published.unwrap_or(DateTime::<Utc>::MIN_UTC))
     });
-    out
+    Ok(out)
 }
 
 #[cfg(test)]

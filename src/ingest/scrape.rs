@@ -57,7 +57,7 @@ async fn scrape_once(ctx: &AppContext, config: &Config) -> AnyResult<RunReport> 
     dump_artifact(artifact_dir.as_ref(), "items.json", &items)?;
     let already_seen = db::seen_urls(&ctx.db, seen).await?;
     let articles_seen = items.len();
-    let articles = news::enrich(&ctx.http, items, &already_seen, news::MAX_ITEMS).await;
+    let articles = news::enrich(&ctx.http, items, &already_seen, news::MAX_ITEMS).await?;
     dump_artifact(artifact_dir.as_ref(), "articles.json", &articles)?;
     let articles_new = articles.len();
 

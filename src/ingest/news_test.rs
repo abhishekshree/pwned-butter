@@ -32,7 +32,7 @@ fn html_snippets() {
     );
     assert_eq!(
         out,
-        r#"article: title then paragraphs -> Some("FDA seals eatery\nFDA officials sealed the eatery after finding serious hygiene violations and expired stock.")
+        r#"article: title then paragraphs -> Some("FDA officials sealed the eatery after finding serious hygiene violations and expired stock.")
 empty page -> None
 google news landing page -> None
 bing description -> Some("FDA suspended the licence over & pests.")
@@ -154,5 +154,55 @@ fn processed_stories_do_not_consume_the_fetch_budget() {
     assert_eq!(
         selected.first().map(|item| item.url.as_str()),
         Some("https://example.test/new")
+    );
+}
+
+#[test]
+fn roundup_keeps_short_list_entries_and_table_rows() {
+    let html = r#"<nav><li>Unrelated</li></nav><article><p>Five licences suspended.</p>
+        <ul><li>Bay Leaf, Juhu</li></ul><table><tr><td>Ameya Hotel</td><td>Bandra East</td></tr></table>
+        </article>"#;
+    assert_eq!(
+        extract_snippet(html).as_deref(),
+        Some(r#"Five licences suspended. Bay Leaf, Juhu Ameya Hotel Bandra East"#)
+    );
+}
+
+#[test]
+fn title_only_page_uses_rss_evidence_after_redirect() {
+    let item = Article {
+        title: "Mumbai FDA action".into(),
+        url: "https://example.test".into(),
+        snippet: Some(
+            "Inspectors found expired stock and ordered a closure on December 23.".into(),
+        ),
+        published: None,
+        source: None,
+    };
+    let fetched = FetchedArticle {
+        final_url: "https://example.test/final".into(),
+        snippet: extract_snippet("<title>Mumbai FDA action</title>"),
+    };
+    let (url, text) = canonical(&item, Some(fetched));
+    assert_eq!(url, "https://example.test/final");
+    assert_eq!(text, item.snippet);
+}
+
+#[test]
+fn failed_downloads_are_distinct_from_an_already_seen_feed() {
+    let item = Article {
+        title: "Mumbai update".into(),
+        url: "https://example.test".into(),
+        published: None,
+        source: None,
+        snippet: None,
+    };
+    let failed = || vec![(item.clone(), Err(anyhow::anyhow!("blocked")))];
+    assert!(super::collect_articles(failed(), &Default::default()).is_err());
+    let seen = [item.url.clone()].into_iter().collect();
+    assert!(
+        super::collect_articles(failed(), &seen)
+            .expect("already seen")
+            .is_empty()
     );
 }
