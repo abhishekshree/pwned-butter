@@ -96,7 +96,9 @@ export const getStats = unstable_cache(
     const [runs, byStatus, byCity, supply] = await Promise.all([
       sql(`SELECT finished_at, actions_upserted::int AS writes,
             status = 'ok' AND NOT coalesce((details->>'degraded')::boolean, false) AS complete
-           FROM fetch_runs WHERE finished_at IS NOT NULL ORDER BY id DESC LIMIT 1`),
+           FROM fetch_runs WHERE finished_at IS NOT NULL
+             AND details->>'source' IS DISTINCT FROM 'manual_backfill'
+           ORDER BY id DESC LIMIT 1`),
       counts("status", { ...filters, status: undefined }),
       counts("city", { ...filters, city: undefined }),
       sql(`SELECT count(*)::int AS n FROM actions ${where}
@@ -113,6 +115,6 @@ export const getStats = unstable_cache(
       byCity: byCity.filter((row) => row.key),
     };
   },
-  ["get-stats", "v5"],
+  ["get-stats", "v6"],
   CACHE,
 );
