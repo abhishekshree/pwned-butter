@@ -27,7 +27,7 @@ pub(crate) async fn seen_urls(pool: &PgPool, cutoff: DateTime<Utc>) -> AnyResult
         "SELECT source_url FROM actions WHERE created_at > $1
              UNION ALL
              SELECT jsonb_array_elements_text(details->'processed_urls')
-             FROM fetch_runs WHERE started_at > $1 AND status = 'ok'",
+             FROM fetch_runs WHERE started_at > $1",
     )
     .bind(cutoff)
     .fetch_all(pool)

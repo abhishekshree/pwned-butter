@@ -67,11 +67,7 @@ async fn scrape_once(ctx: &AppContext, config: &Config) -> AnyResult<RunReport> 
     let report = RunReport {
         articles_seen,
         articles_new,
-        processed_urls: if extraction.degraded {
-            Vec::new()
-        } else {
-            articles.into_iter().map(|article| article.url).collect()
-        },
+        processed_urls: extraction.processed_urls,
         actions_skipped: skipped,
         actions_upserted: inserted,
         metrics: extraction.metrics,

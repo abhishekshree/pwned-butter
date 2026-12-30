@@ -1,7 +1,6 @@
-use std::collections::HashSet;
 use std::time::Duration;
 
-use anyhow::{Result as AnyResult, anyhow};
+use anyhow::Result as AnyResult;
 use tokio::time::sleep;
 use tracing::{debug, info, instrument, warn};
 
@@ -16,128 +15,78 @@ const EXTRACT_BATCH_SIZE: usize = 4;
 /// One window per call keeps both the input and output token limits clear.
 const TPM_PAUSE: Duration = Duration::from_secs(60);
 
-use super::genai::{self, ExtractOptions};
-use super::triage::Verdict;
+use super::genai;
 
 /// The result of an LLM run, including degradation the caller must not ignore.
 #[derive(Debug)]
 pub struct Extraction {
+    pub processed_urls: Vec<String>,
     pub candidates: Vec<Candidate>,
     pub metrics: RunMetrics,
     pub degraded: bool,
 }
 
-/// Each chunk addresses only itself, so no absolute index survives batching.
-fn verdict_article<'a>(chunk: &'a [Article], verdict: &Verdict) -> Option<&'a Article> {
-    chunk.get(verdict.source_index)
-}
-
-/// Namespaced model IDs for Groq, primary first.
 fn models_for(llm: &Llm) -> Vec<String> {
-    prefixed(&llm.model, &llm.fallbacks, "groq")
-}
-
-fn prefixed(model: &str, fallbacks: &[String], namespace: &str) -> Vec<String> {
-    let mut names = vec![format!("{namespace}::{model}")];
-    names.extend(
-        fallbacks
-            .iter()
-            .filter(|fallback| *fallback != model)
-            .map(|fallback| format!("{namespace}::{fallback}")),
-    );
-    names
-}
-
-/// Extraction needs a large output budget, which Groq's reasoning model has;
-/// the smaller model stays first for the compact triage call.
-fn extraction_models(llm: &Llm) -> Vec<String> {
-    let mut names = llm.fallbacks.clone();
-    if !names.contains(&llm.model) {
-        names.push(llm.model.clone());
-    }
-    names
-        .into_iter()
-        .map(|name| format!("groq::{name}"))
-        .collect()
-}
-
-/// One compact call filters every article; no provider verdict drops the run.
-#[instrument(skip_all, fields(total = items.len()))]
-async fn triage<'a>(
-    client: &genai::Client,
-    models: &[String],
-    items: &'a [Article],
-) -> AnyResult<(Vec<&'a Article>, RunMetrics)> {
-    if items.is_empty() {
-        return Ok((Vec::new(), RunMetrics::default()));
-    }
-    let mut metrics = RunMetrics::default();
-    let mut verdicts = None;
-    for model in models {
-        let (result, calls) = genai::triage_batch(client, model, items).await;
-        metrics.triage_calls += calls;
-        match result {
-            Ok(found) => {
-                verdicts = Some(found);
-                break;
-            }
-            Err(error) => warn!(
-                model = %model,
-                error = %format!("{error:#}"),
-                "triage model failed"
-            ),
+    let mut models = Vec::new();
+    for name in std::iter::once(&llm.model).chain(&llm.fallbacks) {
+        let model = format!("groq::{name}");
+        if !models.contains(&model) {
+            models.push(model);
         }
     }
-    let Some(verdicts) = verdicts else {
-        metrics.triage_failures += 1;
-        return Ok((Vec::new(), metrics));
-    };
+    models
+}
 
-    let mut kept = Vec::new();
-    let mut seen: HashSet<&str> = HashSet::new();
-    for verdict in verdicts {
-        let Some(item) = verdict_article(items, &verdict) else {
-            anyhow::bail!("triage index {} out of range", verdict.source_index);
-        };
-        if seen.insert(item.url.as_str()) {
-            debug!(url = %item.url, reason = ?verdict.reason, "triage kept item");
+fn partition_batch<'a>(
+    chunk: &'a [Article],
+    indices: &[usize],
+    kept: &mut Vec<&'a Article>,
+    processed: &mut Vec<String>,
+) {
+    for (index, item) in chunk.iter().enumerate() {
+        if indices.binary_search(&index).is_ok() {
             kept.push(item);
+        } else {
+            processed.push(item.url.clone());
         }
     }
-    Ok((kept, metrics))
 }
 
 #[instrument(skip_all, fields(total = items.len(), model = %config.llm.model))]
 pub(crate) async fn extract(config: &Config, items: &[Article]) -> AnyResult<Extraction> {
     let client = genai::client(&config.llm)?;
-    let triage_models = models_for(&config.llm);
-    let (articles, mut metrics) = triage(&client, &triage_models, items).await?;
-    info!(relevant = articles.len(), total = items.len(), "llm triage");
-    if articles.is_empty() {
-        let degraded = metrics.triage_failures > 0;
-        return Ok(Extraction {
-            candidates: Vec::new(),
-            metrics,
-            degraded,
-        });
-    }
-
-    // Triage just spent the minute's token budget; let it reset before details.
-    sleep(TPM_PAUSE).await;
-
-    let models = extraction_models(&config.llm);
-    let opts = ExtractOptions { models: &models };
-
-    let mut candidates = Vec::new();
-    let mut failed = 0;
-    for (batch_no, chunk) in articles.chunks(EXTRACT_BATCH_SIZE).enumerate() {
-        if batch_no > 0 {
+    let models = models_for(&config.llm);
+    let mut metrics = RunMetrics::default();
+    let mut processed_urls = Vec::new();
+    let mut articles = Vec::new();
+    // Bound the input per minute even when the feed fills all 100 slots.
+    'batches: for (batch, chunk) in items.chunks(40).enumerate() {
+        if batch > 0 {
             sleep(TPM_PAUSE).await;
         }
-        let (result, calls) = genai::extract_batch(&client, chunk, &opts).await;
+        for model in &models {
+            let (result, calls) = genai::triage_batch(&client, model, chunk).await;
+            metrics.triage_calls += calls;
+            match result {
+                Ok(indices) => {
+                    partition_batch(chunk, &indices, &mut articles, &mut processed_urls);
+                    continue 'batches;
+                }
+                Err(error) => warn!(model, %error, "triage model failed"),
+            }
+        }
+        metrics.triage_failures += 1;
+    }
+    info!(relevant = articles.len(), total = items.len(), "llm triage");
+
+    let mut candidates = Vec::new();
+    for (batch_no, chunk) in articles.chunks(EXTRACT_BATCH_SIZE).enumerate() {
+        sleep(TPM_PAUSE).await;
+        let (result, calls) = genai::extract_batch(&client, chunk, &models).await;
         metrics.extraction_calls += calls;
         match result {
             Ok(batch) => {
+                processed_urls.extend(chunk.iter().map(|item| item.url.clone()));
                 for (article, action) in batch {
                     let action = genai::sanitize_action(action);
                     match Candidate::try_new(action, article) {
@@ -150,7 +99,6 @@ pub(crate) async fn extract(config: &Config, items: &[Article]) -> AnyResult<Ext
                 }
             }
             Err(error) => {
-                failed += 1;
                 metrics.extraction_failures += 1;
                 warn!(
                     batch = batch_no,
@@ -160,13 +108,9 @@ pub(crate) async fn extract(config: &Config, items: &[Article]) -> AnyResult<Ext
             }
         }
     }
-    if failed > 0 && failed == articles.len().div_ceil(EXTRACT_BATCH_SIZE) {
-        return Err(anyhow!("all llm batches failed"));
-    }
-
     info!(
         candidates = candidates.len(),
-        failed_batches = failed,
+        failed_batches = metrics.extraction_failures,
         "llm extraction done"
     );
     for candidate in &candidates {
@@ -178,8 +122,9 @@ pub(crate) async fn extract(config: &Config, items: &[Article]) -> AnyResult<Ext
             "record"
         );
     }
-    let degraded = metrics.extraction_failures > 0;
+    let degraded = metrics.triage_failures + metrics.extraction_failures > 0;
     Ok(Extraction {
+        processed_urls,
         candidates,
         metrics,
         degraded,

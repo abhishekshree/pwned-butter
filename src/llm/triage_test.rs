@@ -1,21 +1,18 @@
 use super::*;
 
 #[test]
-fn parses_verdicts_with_optional_reasons() {
-    let text = r#"[{"sourceIndex":3,"reason":"licence suspended over pests"},
-        {"sourceIndex":4}]"#;
-    let verdicts = parse_verdicts(text).unwrap();
-    assert_eq!(verdicts.len(), 2, "both verdicts should survive");
-    assert_eq!(verdicts[0].source_index, 3);
-    assert_eq!(
-        verdicts[0].reason.as_deref(),
-        Some("licence suspended over pests")
+fn indices_are_unique_and_in_input_order() {
+    assert_eq!(parse_verdicts("[3,1,3]", 4).expect("valid indices"), [1, 3]);
+    assert!(
+        parse_verdicts("[]", 2)
+            .expect("valid empty list")
+            .is_empty()
     );
-    assert_eq!(verdicts[1].source_index, 4);
-    assert_eq!(verdicts[1].reason, None, "reason defaults to None");
 }
 
 #[test]
-fn invalid_verdicts_must_not_mark_articles_as_processed() {
-    assert!(parse_verdicts(r#"[{"reason":"missing source"}]"#).is_err());
+fn invalid_indices_fail_the_whole_batch_for_fallback() {
+    for text in ["[0,2]", "[-1]", "[1, null]", "{}", "no results"] {
+        assert!(parse_verdicts(text, 2).is_err(), "accepted {text}");
+    }
 }

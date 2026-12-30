@@ -14,10 +14,10 @@ use crate::domain::Article;
 use crate::models::LlmAction;
 
 use super::extract::{SYSTEM_PROMPT, strip_code_fences};
-use super::triage::{TRIAGE_PROMPT, Verdict, parse_verdicts};
+use super::triage::{TRIAGE_PROMPT, parse_verdicts};
 
-const MAX_ATTEMPTS: usize = 3;
-/// A 429 is a tokens-per-minute window, so a short retry just burns more tokens.
+const MAX_ATTEMPTS: usize = 2;
+// Wait for the next minute before retrying a rate-limited request.
 const RATE_LIMIT_PAUSE: Duration = Duration::from_secs(60);
 
 fn truncate(s: &str, max: usize) -> String {
@@ -40,10 +40,6 @@ fn json_options(max_tokens: u32) -> ChatOptions {
     ChatOptions::default()
         .with_temperature(0.0)
         .with_max_tokens(max_tokens)
-}
-
-pub(crate) struct ExtractOptions<'a> {
-    pub(crate) models: &'a [String],
 }
 
 // Attempts are returned as data so a fully failed batch still reports its calls.
@@ -92,51 +88,47 @@ fn log_llm(step: &str, model: &str, input: &str, output: &AnyResult<String>) {
     );
 }
 
-/// Headlines are enough to judge relevance; the body is extraction's input.
-/// URLs cost ~30 tokens each and the prompt forbids opening them, so they are
-/// not sent. Dates are omitted too: triage does not dedup, the database does.
 fn triage_payload(items: &[Article]) -> AnyResult<String> {
-    let rows: Vec<Value> = items
+    let rows: Vec<_> = items
         .iter()
         .enumerate()
-        .map(|(index, item)| {
-            json!({
-                "sourceIndex": index,
-                "title": item.title,
-            })
-        })
+        .map(|(index, item)| (index, truncate(&item.title, 220)))
         .collect();
-    serde_json::to_string(&json!({"items": rows})).context("serialize triage batch")
+    serde_json::to_string(&rows).context("serialize triage batch")
 }
 
 pub(crate) async fn triage_batch(
     client: &Client,
     model: &str,
     items: &[Article],
-) -> (AnyResult<Vec<Verdict>>, usize) {
+) -> (AnyResult<Vec<usize>>, usize) {
     let user = match triage_payload(items) {
         Ok(user) => user,
         Err(error) => return (Err(error), 0),
     };
     let request =
         ChatRequest::from_system(TRIAGE_PROMPT).append_message(ChatMessage::user(user.clone()));
-    let options = json_options(2048);
+    let options = json_options(1024);
     let (text, calls) = chat_text(client, model, request, &options).await;
     log_llm("triage", model, &user, &text);
-    (text.and_then(|text| parse_verdicts(&text)), calls)
+    (
+        text.and_then(|text| parse_verdicts(&text, items.len())),
+        calls,
+    )
 }
 
 fn extraction_payload(chunk: &[&Article]) -> Value {
+    // Give a lone roundup the space of a full batch.
+    let per_article = 9000 / chunk.len().max(1);
     let items: Vec<Value> = chunk
         .iter()
         .enumerate()
         .map(|(index, item)| {
             json!({
                 "sourceIndex": index,
-                "title": item.title,
-                "source": item.source,
+                "title": truncate(&item.title, 220),
                 "published": item.published,
-                "snippet": truncate(item.snippet.as_deref().unwrap_or(""), 2500),
+                "snippet": truncate(item.snippet.as_deref().unwrap_or(""), per_article),
             })
         })
         .collect();
@@ -147,15 +139,15 @@ fn extraction_payload(chunk: &[&Article]) -> Value {
 pub(crate) async fn extract_batch<'a>(
     client: &Client,
     chunk: &[&'a Article],
-    opts: &ExtractOptions<'_>,
+    models: &[String],
 ) -> (AnyResult<Vec<(&'a Article, LlmAction)>>, usize) {
     let user = extraction_payload(chunk).to_string();
     let request =
         ChatRequest::from_system(SYSTEM_PROMPT).append_message(ChatMessage::user(user.clone()));
-    let options = json_options(8192);
+    let options = json_options(3328);
     let mut calls = 0;
     let mut last_error = anyhow::anyhow!("no LLM models configured");
-    for model in opts.models {
+    for model in models {
         let (text, used) = chat_text(client, model, request.clone(), &options).await;
         log_llm("extract", model, &user, &text);
         calls += used;

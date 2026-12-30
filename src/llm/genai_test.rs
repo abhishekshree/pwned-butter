@@ -28,15 +28,28 @@ fn triage_payload_sends_only_headlines() {
         "URLs cost tokens and the prompt forbids opening them"
     );
     let parsed: Value = serde_json::from_str(&payload).expect("valid JSON payload");
-    assert_eq!(parsed["items"][0]["sourceIndex"], 0);
-    assert_eq!(parsed["items"][0]["title"], "FDA suspends licence");
+    assert_eq!(parsed, json!([[0, "FDA suspends licence"]]));
+}
+
+#[test]
+fn extraction_shares_space_across_articles() {
+    let mut item = article("Mumbai roundup");
+    item.snippet = Some("a".repeat(4000) + "named outlet");
+    let solo = extraction_payload(&[&item]);
     assert!(
-        parsed["items"][0].get("text").is_none(),
-        "triage reads headlines, not article bodies"
+        solo["items"][0]["snippet"]
+            .as_str()
+            .expect("text")
+            .contains("named outlet")
     );
-    assert!(
-        parsed["items"][0].get("published").is_none(),
-        "triage does not dedup by date"
+    let full = extraction_payload(&[&item; 4]);
+    assert_eq!(
+        full["items"][0]["snippet"]
+            .as_str()
+            .expect("text")
+            .chars()
+            .count(),
+        2251
     );
 }
 

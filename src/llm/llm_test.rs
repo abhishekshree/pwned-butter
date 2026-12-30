@@ -1,7 +1,6 @@
-use super::{extract, models_for, verdict_article};
+use super::{extract, models_for, partition_batch};
 use crate::config::{Config, Llm, SecretString};
 use crate::domain::Article;
-use crate::llm::triage::Verdict;
 
 fn config() -> Config {
     Config {
@@ -25,29 +24,15 @@ fn article(title: &str) -> Article {
 }
 
 #[test]
-fn verdict_index_resolves_against_the_whole_item_list() {
-    let items: Vec<Article> = (0..6)
-        .map(|index| article(&format!("item-{index}")))
-        .collect();
-    let last = Verdict {
-        source_index: 5,
-        reason: None,
-    };
-
+fn failed_and_pending_articles_remain_eligible_for_retry() {
+    let batch = [article("irrelevant"), article("pending")];
+    let mut kept = vec![];
+    let mut done = vec![];
+    partition_batch(&batch, &[1], &mut kept, &mut done);
+    assert_eq!(done, ["https://example.test/irrelevant"]);
     assert_eq!(
-        verdict_article(&items, &last).map(|item| item.title.as_str()),
-        Some("item-5"),
-        "a single triage call uses absolute indices"
-    );
-    assert!(
-        verdict_article(
-            &items,
-            &Verdict {
-                source_index: 6,
-                reason: None,
-            }
-        )
-        .is_none()
+        kept.first().map(|item| item.title.as_str()),
+        Some("pending")
     );
 }
 
@@ -61,8 +46,11 @@ fn groq() -> Llm {
 
 #[test]
 fn groq_models_use_the_groq_namespace() {
+    let mut llm = groq();
+    llm.fallbacks.push(llm.model.clone());
+    llm.fallbacks.push("openai/gpt-oss-120b".into());
     assert_eq!(
-        models_for(&groq()),
+        models_for(&llm),
         ["groq::qwen/qwen3.8-27b", "groq::openai/gpt-oss-120b"]
     );
 }

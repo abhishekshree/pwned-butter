@@ -1,21 +1,16 @@
-use anyhow::{Context, Result as AnyResult};
-use serde::Deserialize;
+use anyhow::{Context, Result as AnyResult, ensure};
 
 use super::extract::strip_code_fences;
 
 pub(crate) const TRIAGE_PROMPT: &str = include_str!("../prompts/triage.txt");
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct Verdict {
-    pub(crate) source_index: usize,
-    #[serde(default)]
-    pub(crate) reason: Option<String>,
-}
-
-pub(crate) fn parse_verdicts(text: &str) -> AnyResult<Vec<Verdict>> {
-    let text = strip_code_fences(text);
-    serde_json::from_str(&text).context("invalid triage verdicts")
+pub(crate) fn parse_verdicts(text: &str, count: usize) -> AnyResult<Vec<usize>> {
+    let mut indices: Vec<usize> =
+        serde_json::from_str(&strip_code_fences(text)).context("invalid triage indices")?;
+    ensure!(indices.iter().all(|&i| i < count), "unknown triage source");
+    indices.sort_unstable();
+    indices.dedup();
+    Ok(indices)
 }
 
 #[cfg(test)]
