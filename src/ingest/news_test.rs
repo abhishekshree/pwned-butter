@@ -57,7 +57,7 @@ fn prioritises_explicit_enforcement_before_generic_news() {
         published: Some(now - Duration::hours(2)),
         snippet: None,
     };
-    let selected = select_for_enrichment(vec![generic, action], 1);
+    let selected = select_for_enrichment(vec![generic, action], &Default::default(), 1);
     assert_eq!(selected[0].url, "https://example.test/action");
 }
 
@@ -133,4 +133,26 @@ fn fallback_snippet_uses_only_substantive_descriptions() {
 
         assert_eq!(fallback_snippet(&item).as_deref(), expected, "{name}");
     }
+}
+
+#[test]
+fn processed_stories_do_not_consume_the_fetch_budget() {
+    let old = Article {
+        title: "Maharashtra FDA orders restaurant to cease business after raid".into(),
+        url: "https://example.test/old".into(),
+        source: None,
+        published: None,
+        snippet: None,
+    };
+    let fresh = Article {
+        title: "Local update".into(),
+        url: "https://example.test/new".into(),
+        ..old.clone()
+    };
+    let seen = [old.url.clone()].into_iter().collect();
+    let selected = select_for_enrichment(vec![old, fresh], &seen, 1);
+    assert_eq!(
+        selected.first().map(|item| item.url.as_str()),
+        Some("https://example.test/new")
+    );
 }

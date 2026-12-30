@@ -19,6 +19,8 @@ impl RunMetrics {
 pub struct RunReport {
     pub articles_seen: usize,
     pub articles_new: usize,
+    pub processed_urls: Vec<String>,
+    pub actions_skipped: usize,
     pub actions_upserted: usize,
     pub metrics: RunMetrics,
     pub degraded: bool,
@@ -28,6 +30,8 @@ impl RunReport {
     /// One representation of a run's metrics for the `fetch_runs.details` column.
     pub fn to_details(&self) -> Value {
         json!({
+            "processed_urls": self.processed_urls,
+            "actions_skipped": self.actions_skipped,
             "triage_calls": self.metrics.triage_calls,
             "extraction_calls": self.metrics.extraction_calls,
             "triage_failures": self.metrics.triage_failures,

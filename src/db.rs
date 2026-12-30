@@ -22,27 +22,26 @@ pub async fn pool(config: &Config) -> AnyResult<PgPool> {
 }
 
 pub(crate) async fn seen_urls(pool: &PgPool, cutoff: DateTime<Utc>) -> AnyResult<HashSet<String>> {
-    // Seen-window is when we first stored the URL, not when the article was published.
-    Ok(
-        sqlx::query_scalar::<_, String>("SELECT source_url FROM actions WHERE created_at > $1")
-            .bind(cutoff)
-            .fetch_all(pool)
-            .await?
-            .into_iter()
-            .collect(),
+    // Older runs only recorded URLs for articles that produced actions.
+    Ok(sqlx::query_scalar::<_, String>(
+        "SELECT source_url FROM actions WHERE created_at > $1
+             UNION ALL
+             SELECT jsonb_array_elements_text(details->'processed_urls')
+             FROM fetch_runs WHERE started_at > $1 AND status = 'ok'",
     )
+    .bind(cutoff)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .collect())
 }
 
-const UPSERT_SQL: &str = "INSERT INTO actions (
+const INSERT_SQL: &str = "INSERT INTO actions (
             establishment, area, city, brand, operator, outlet_type, action_type,
             action_date, violations, compliance_score, fssai_number, details,
             platforms, source_url, source_publisher, source_headline, published_at
          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
-         ON CONFLICT (source_url, establishment, action_date) DO UPDATE SET
-            violations = EXCLUDED.violations,
-            platforms = EXCLUDED.platforms,
-            details = EXCLUDED.details,
-            updated_at = now()";
+         ON CONFLICT DO NOTHING";
 
 /// Same action type anywhere in the window, or a different type on the same
 /// day. Reopenings stay separate so a suspension is not swallowed.
@@ -69,25 +68,16 @@ pub(crate) async fn upsert_actions(pool: &PgPool, rows: &[Candidate]) -> AnyResu
     let mut tx = pool.begin().await?;
     let mut outcome = StoreOutcome::default();
     for r in rows {
-        // ±10 pre-check vs SQL's ±5 daterange: a narrower check misses conflicts and aborts the tx.
+        // Two inclusive five-day SQL ranges overlap up to ten days apart.
         let key = EventKey::from_candidate(r);
-        let candidates: Vec<(String, Option<String>, String, NaiveDate)> = sqlx::query(
+        let candidates: Vec<(String, Option<String>, String, NaiveDate)> = sqlx::query_as(
             "SELECT establishment, city, action_type, action_date FROM actions
                  WHERE action_date BETWEEN $1 - 10 AND $1 + 10",
         )
         .bind(r.action_date)
         .fetch_all(&mut *tx)
-        .await?
-        .into_iter()
-        .filter_map(|row| {
-            Some((
-                row.try_get(0).ok()?,
-                row.try_get(1).ok()?,
-                row.try_get(2).ok()?,
-                row.try_get(3).ok()?,
-            ))
-        })
-        .collect();
+        .await
+        .context("load nearby actions for deduplication")?;
         if candidates.iter().any(|(name, city, row_type, row_date)| {
             same_event_scope(r.action_type, r.action_date, row_type, *row_date)
                 && key.matches(&EventKey::new(
@@ -98,8 +88,8 @@ pub(crate) async fn upsert_actions(pool: &PgPool, rows: &[Candidate]) -> AnyResu
             outcome.skipped += 1;
             continue;
         }
-        outcome.inserted += usize::try_from(
-            sqlx::query(UPSERT_SQL)
+        let written = usize::try_from(
+            sqlx::query(INSERT_SQL)
                 .bind(&r.establishment)
                 .bind(&r.area)
                 .bind(r.city.as_str())
@@ -121,6 +111,8 @@ pub(crate) async fn upsert_actions(pool: &PgPool, rows: &[Candidate]) -> AnyResu
                 .await?
                 .rows_affected(),
         )?;
+        outcome.inserted += written;
+        outcome.skipped += usize::from(written == 0);
     }
     tx.commit().await?;
     Ok(outcome)
@@ -143,7 +135,7 @@ pub(crate) async fn finish_run(
     details_json["model"] = json!(model);
 
     sqlx::query(
-        "UPDATE fetch_runs SET finished_at = now(), status = 'ok',
+        "UPDATE fetch_runs SET finished_at = now(), status = $7, error = $8,
          articles_seen = $1, articles_new = $2, actions_upserted = $3, llm_calls = $4, details = $5
          WHERE id = $6",
     )
@@ -153,6 +145,8 @@ pub(crate) async fn finish_run(
     .bind(i64::try_from(report.metrics.total_calls())?)
     .bind(&details_json)
     .bind(run_id)
+    .bind(if report.degraded { "error" } else { "ok" })
+    .bind(report.degraded.then_some("incomplete LLM processing"))
     .execute(pool)
     .await?;
     Ok(())

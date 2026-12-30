@@ -27,6 +27,7 @@ pub async fn run_scrape(config: &Config, ctx: &AppContext) -> AnyResult<RunRepor
         }
         Ok(report) => {
             db::finish_run(&ctx.db, run_id, &report, &config.llm.model).await?;
+            anyhow::ensure!(!report.degraded, "run {run_id}: incomplete LLM processing");
             Ok(report)
         }
         Err(error) => {
@@ -63,29 +64,27 @@ async fn scrape_once(ctx: &AppContext, config: &Config) -> AnyResult<RunReport> 
     let extraction = llm::extract(config, &articles).await?;
     let StoreOutcome { inserted, skipped } =
         db::upsert_actions(&ctx.db, &extraction.candidates).await?;
-    let run = json!({
-        "articles_seen": articles_seen,
-        "articles_new": articles_new,
-        "actions_upserted": inserted,
-        "actions_skipped": skipped,
-        "triage_calls": extraction.metrics.triage_calls,
-        "extraction_calls": extraction.metrics.extraction_calls,
-        "triage_failures": extraction.metrics.triage_failures,
-        "extraction_failures": extraction.metrics.extraction_failures,
-        "rejected": extraction.metrics.rejected,
-        "degraded": extraction.degraded,
-        "model": config.llm.model,
-        "candidates": &extraction.candidates,
-    });
-    dump_artifact(artifact_dir.as_ref(), "run.json", &run)?;
-
-    Ok(RunReport {
+    let report = RunReport {
         articles_seen,
         articles_new,
+        processed_urls: if extraction.degraded {
+            Vec::new()
+        } else {
+            articles.into_iter().map(|article| article.url).collect()
+        },
+        actions_skipped: skipped,
         actions_upserted: inserted,
         metrics: extraction.metrics,
         degraded: extraction.degraded,
-    })
+    };
+    let mut run = report.to_details();
+    run["articles_seen"] = json!(articles_seen);
+    run["articles_new"] = json!(articles_new);
+    run["actions_upserted"] = json!(inserted);
+    run["model"] = json!(config.llm.model);
+    run["candidates"] = json!(extraction.candidates);
+    dump_artifact(artifact_dir.as_ref(), "run.json", &run)?;
+    Ok(report)
 }
 
 #[cfg(test)]

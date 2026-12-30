@@ -184,7 +184,12 @@ fn enforcement_score(item: &Article) -> u32 {
     score
 }
 
-fn select_for_enrichment(mut items: Vec<Article>, max_items: usize) -> Vec<Article> {
+fn select_for_enrichment(
+    mut items: Vec<Article>,
+    seen: &HashSet<String>,
+    max_items: usize,
+) -> Vec<Article> {
+    items.retain(|item| !seen.contains(&item.url));
     items.sort_by_cached_key(|item| {
         (
             Reverse(enforcement_score(item)),
@@ -310,7 +315,7 @@ pub(crate) async fn enrich(
     max_items: usize,
 ) -> Vec<Article> {
     let available = items.len();
-    let items = select_for_enrichment(items, max_items);
+    let items = select_for_enrichment(items, seen, max_items);
     info!(
         "article enrichment: selected {}/{} highest-signal RSS items",
         items.len(),
