@@ -13,7 +13,6 @@ use tracing::{info, instrument, warn};
 use urlencoding::encode;
 
 use crate::models::Article;
-use crate::rules::RULES;
 
 pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
@@ -92,7 +91,8 @@ async fn fetch_feed_once(client: &reqwest::Client, url: &str) -> AnyResult<Vec<A
 
 #[instrument(skip(client))]
 pub async fn fetch_items(client: &reqwest::Client) -> AnyResult<Vec<Article>> {
-    let mut feeds = stream::iter(&RULES.news.queries)
+    let queries = include_str!("queries.txt").lines();
+    let mut feeds = stream::iter(queries.clone())
         .map(|query| async move { fetch_feed(client, &news_url(query)).await })
         .buffered(4);
     let mut items = Vec::new();
@@ -107,14 +107,13 @@ pub async fn fetch_items(client: &reqwest::Client) -> AnyResult<Vec<Article>> {
     items.retain(|item| seen.insert(item.url.clone()));
     info!(
         "rss: {fetched} hits from {} queries, {} distinct article URLs",
-        RULES.news.queries.len(),
+        queries.count(),
         items.len()
     );
     Ok(items)
 }
 
 fn enforcement_score(item: &Article) -> usize {
-    let config = &RULES.news;
     let text = format!(
         "{} {} {}",
         item.title,
@@ -122,12 +121,34 @@ fn enforcement_score(item: &Article) -> usize {
         item.source.as_deref().unwrap_or_default()
     )
     .to_lowercase();
-    let licence = config.licence_words.is_match(&text) && config.licence_actions.is_match(&text);
-    let actions = config.action_signals.count(&text);
-    8 * usize::from(config.authority_signals.is_match(&text))
-        + 3 * usize::from(licence)
-        + 3 * actions
-        + usize::from(config.venue_signals.is_match(&text))
+    let has = |words: &[&str]| words.iter().any(|word| text.contains(word));
+    let licence = has(&["licence", "license"]) && has(&["suspend", "cancel", "revok"]);
+    let actions = [
+        "ordered to shut",
+        "ordered to stop",
+        "cease business",
+        "stop operations",
+        "sealed",
+        "seized",
+        "reopen",
+    ]
+    .iter()
+    .filter(|word| text.contains(**word))
+    .count();
+    let authority = has(&[
+        "maharashtra fda",
+        "food and drug administration",
+        "tukaram mundhe",
+    ]);
+    let venue = has(&[
+        "restaurant",
+        "hotel",
+        "cafe",
+        "caterer",
+        "dark store",
+        "quick-commerce",
+    ]);
+    8 * usize::from(authority) + 3 * (usize::from(licence) + actions) + usize::from(venue)
 }
 
 fn select_for_enrichment(

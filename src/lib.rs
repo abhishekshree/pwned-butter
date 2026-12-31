@@ -7,7 +7,6 @@ pub mod matching;
 pub mod models;
 mod news;
 pub mod report;
-mod rules;
 pub mod scrape;
 mod validation;
 

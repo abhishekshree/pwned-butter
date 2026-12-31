@@ -1,34 +1,30 @@
-#![allow(clippy::expect_used, clippy::unwrap_used)]
+use reqwest::StatusCode;
 
-use std::ptr::{eq, from_ref};
+use super::*;
 
-use anyhow::Result as AnyResult;
-use serde_json::{Value, json};
+fn status(code: StatusCode) -> Response {
+    let mut response = http::Response::new(String::new());
+    *response.status_mut() = code;
+    response.into()
+}
 
-use super::{RunReport, absolute, evidence, extraction_payload, process, split, triage_payload};
-use crate::models::{Article, LlmAction};
-use crate::report::RunMetrics;
+fn completion(text: &str) -> Response {
+    let body = json!({
+        "choices": [{"finish_reason":"stop", "message":{"content":text}}],
+        "usage": {"prompt_tokens":1,"completion_tokens":1}
+    });
+    http::Response::new(body.to_string()).into()
+}
 
-struct Replay<'a>(std::slice::Iter<'a, Option<&'a str>>);
-
-impl super::CompletionClient for Replay<'_> {
-    #[expect(
-        clippy::unused_async_trait_impl,
-        reason = "Replay implements the async CompletionClient trait without awaiting"
-    )]
-    async fn run<T>(
-        &mut self,
-        _: super::Stage,
-        _: &str,
-        _: &mut RunMetrics,
-        parse: impl Fn(&str) -> AnyResult<T>,
-    ) -> AnyResult<Option<T>> {
-        self.0
-            .next()
-            .expect("unexpected model call")
-            .map(parse)
-            .transpose()
-    }
+async fn replay(items: &[Article], replies: impl IntoIterator<Item = Response>) -> RunReport {
+    let mut replies = replies.into_iter();
+    let mut groq = Groq::new(["offline"], async |_| {
+        let Some(reply) = replies.next() else {
+            unreachable!("unexpected model call")
+        };
+        Ok(reply)
+    });
+    groq.process(items).await
 }
 
 fn article(title: &str) -> Article {
@@ -42,17 +38,30 @@ fn article(title: &str) -> Article {
 }
 
 #[tokio::test]
+async fn rate_limit_uses_ready_fallback() {
+    let mut groq = Groq::new(["primary", "fallback"], async |request| {
+        Ok(if request["model"] == "primary" {
+            status(StatusCode::TOO_MANY_REQUESTS)
+        } else {
+            completion(r#"{"indices":[]}"#)
+        })
+    });
+    let report = groq.process(&[article("irrelevant")]).await;
+    assert_eq!(report.processed_urls, ["https://example.test/irrelevant"]);
+    assert_eq!(report.metrics.fallbacks, 1);
+    assert_eq!(report.metrics.retries, 0);
+}
+
+#[tokio::test]
 async fn replay_split_keeps_valid_results_and_retries_only_failed_sources() {
     let items = [article("irrelevant"), article("valid"), article("failed")];
-    let mut replies = Replay([
-        Some(r#"{"indices":[1,2]}"#),
-        None,
-        Some(r#"{"actions":[{"sourceIndex":0,"establishment":"Cafe Shree","city":"Mumbai",
+    let report = replay(&items, [
+        completion(r#"{"indices":[1,2]}"#),
+        status(StatusCode::PAYLOAD_TOO_LARGE),
+        completion(r#"{"actions":[{"sourceIndex":0,"establishment":"Cafe Shree","city":"Mumbai",
         "actionType":"inspection","actionDate":"2026-12-30","details":"Officials found spoiled food in the kitchen."}]}"#),
-        Some(r#"{"actions":[{"sourceIndex":7}]}"#),
-    ].iter());
-    let report = process(&mut replies, &items).await;
-    assert!(report.degraded());
+        completion(r#"{"actions":[{"sourceIndex":7,"establishment":"Cafe","actionType":"inspection"}]}"#),
+    ]).await;
     assert_eq!(report.metrics.splits, 1);
     assert_eq!(report.metrics.extraction_failures, 1);
     assert_eq!(
@@ -63,103 +72,84 @@ async fn replay_split_keeps_valid_results_and_retries_only_failed_sources() {
         ]
     );
     assert_eq!(
-        report.candidates.first().unwrap().source_url,
-        "https://example.test/valid"
+        report.candidates.first().map(|c| c.source_url.as_str()),
+        Some("https://example.test/valid")
     );
 }
 
 #[tokio::test]
 async fn invalid_or_oversized_triage_never_marks_an_article_seen() {
-    for response in [None, Some(r#"{"indices":[1]}"#)] {
-        let report = process(&mut Replay([response].iter()), &[article("pending")]).await;
+    for response in [
+        status(StatusCode::PAYLOAD_TOO_LARGE),
+        completion(r#"{"indices":[1]}"#),
+    ] {
+        let report = replay(&[article("pending")], [response]).await;
         assert_eq!(report.to_details()["degraded"], true);
         assert_eq!(report.metrics.triage_failures, 1);
         assert!(report.processed_urls.is_empty());
     }
 }
 
-#[test]
-fn rejected_record_keeps_its_url_retryable_and_keeps_valid_candidates() {
-    let source = article("source");
-    let excluded = article("excluded");
-    let missing_city = article("no-city");
-    let valid = LlmAction {
-        establishment: "Cafe Shree".into(),
-        details: Some("Officials suspended the licence after finding spoiled food.".into()),
-        city: Some("Mumbai".into()),
-        action_date: Some("2026-12-30".into()),
-        ..Default::default()
-    };
-    let invalid = LlmAction {
-        establishment: "Other Cafe".into(),
-        city: Some("Mumbai".into()),
-        ..Default::default()
-    };
-    let incomplete = LlmAction {
-        establishment: "Cafe India".into(),
-        ..Default::default()
-    };
+#[tokio::test]
+async fn incomplete_records_retry_their_sources_and_keep_valid_candidates() {
+    let items = [article("source"), article("excluded"), article("no-city")];
+    let actions = r#"{"actions":[
+        {"sourceIndex":2,"establishment":"Cafe India","actionType":"inspection"},
+        {"sourceIndex":0,"establishment":"Cafe Shree","city":"Mumbai","actionType":"inspection",
+         "actionDate":"2026-12-30","details":"Officials found spoiled food in the kitchen."},
+        {"sourceIndex":0,"establishment":"Other Cafe","city":"Mumbai","actionType":"inspection"}
+    ]}"#;
+    let report = replay(
+        &items,
+        [completion(r#"{"indices":[0,1,2]}"#), completion(actions)],
+    )
+    .await;
 
-    let mut output = RunReport::default();
-    output.record(
-        &[&source, &excluded, &missing_city],
-        vec![
-            (&source, valid),
-            (&source, invalid),
-            (&missing_city, incomplete),
-        ],
-    );
-
+    assert_eq!(report.metrics.rejected, 2);
     assert_eq!(
-        output.metrics.rejected, 2,
-        "the invalid record must be counted as rejected"
+        report.metrics.retry_urls,
+        [
+            "https://example.test/source",
+            "https://example.test/no-city"
+        ]
     );
-    assert_eq!(output.metrics.retry_urls, [source.url, missing_city.url]);
+    assert_eq!(report.processed_urls, ["https://example.test/excluded"]);
+    assert_eq!(report.candidates.len(), 1);
     assert_eq!(
-        output.candidates.len(),
-        1,
-        "the valid candidate must be retained"
-    );
-    assert_eq!(
-        output.processed_urls,
-        [excluded.url],
-        "the rejected source remains retryable while an excluded source is processed"
+        report.candidates.first().map(|c| c.source_url.as_str()),
+        Some("https://example.test/source")
     );
 }
 
-#[test]
-fn out_of_scope_records_are_terminal() {
-    let source = article("outside");
-    let action = LlmAction {
-        establishment: "Cafe Shree".into(),
-        city: Some("Delhi".into()),
-        ..Default::default()
-    };
-    let mut output = RunReport::default();
+#[tokio::test]
+async fn out_of_scope_records_are_terminal() {
+    let actions = r#"{"actions":[
+        {"sourceIndex":0,"establishment":"Cafe Shree","city":"Delhi","actionType":"inspection"}
+    ]}"#;
+    let report = replay(
+        &[article("outside")],
+        [completion(r#"{"indices":[0]}"#), completion(actions)],
+    )
+    .await;
 
-    output.record(&[&source], vec![(&source, action)]);
-
-    assert_eq!(output.processed_urls, [source.url]);
-    assert!(output.metrics.retry_urls.is_empty());
+    assert_eq!(report.processed_urls, ["https://example.test/outside"]);
+    assert!(report.metrics.retry_urls.is_empty());
 }
 
 #[tokio::test]
 async fn empty_items_skip_llm() {
-    let extraction = process(&mut Replay([].iter()), &[]).await;
+    let extraction = replay(&[], []).await;
     assert!(extraction.candidates.is_empty());
-    assert_eq!(
-        extraction.metrics.triage_calls + extraction.metrics.extraction_calls,
-        0
-    );
+    assert_eq!(extraction.metrics.total_calls(), 0);
 }
 
 #[test]
-fn triage_payload_includes_bounded_evidence() {
+fn triage_payload_includes_bounded_evidence() -> AnyResult<()> {
     let item = Article {
         title: "FDA suspends licence".into(),
         url: "https://example.test/a/long/path/that/wastes/tokens".into(),
         source: Some("Times".into()),
-        published: Some(chrono::Utc::now()),
+        published: Some(chrono::DateTime::UNIX_EPOCH),
         snippet: Some("x".repeat(1000)),
     };
     let payload = triage_payload(&[item]);
@@ -167,52 +157,31 @@ fn triage_payload_includes_bounded_evidence() {
         !payload.contains("example.test"),
         "URLs cost tokens and the prompt forbids opening them"
     );
-    let parsed: Value = serde_json::from_str(&payload).expect("valid JSON payload");
+    let parsed: Value = serde_json::from_str(&payload)?;
     assert_eq!(
         parsed,
         json!([[0, "FDA suspends licence", "x".repeat(240)]])
     );
+    Ok(())
 }
 
 #[test]
-fn attaches_source_articles_and_rejects_out_of_range() {
+fn attaches_source_articles_and_rejects_out_of_range() -> AnyResult<()> {
     let first = article("first");
     let second = article("second");
     let chunk: Vec<&Article> = vec![&first, &second];
-    let actions = vec![
-        LlmAction {
-            source_index: 1,
-            establishment: "B".into(),
-            ..Default::default()
-        },
-        LlmAction {
-            source_index: 0,
-            establishment: "A".into(),
-            ..Default::default()
-        },
-    ];
-
-    let result = absolute(actions, &chunk).expect("both sources exist");
-    let invalid = LlmAction {
-        source_index: 7,
+    let action = |source_index| LlmAction {
+        source_index,
         ..Default::default()
     };
-    assert!(
-        absolute(vec![invalid], &chunk).is_err(),
-        "unknown sources must fail the batch"
-    );
-    assert!(
-        eq(result[0].0, from_ref(&second)),
-        "chunk-local index 1 resolves to the second article"
-    );
-    assert_eq!(result[0].1.establishment, "B");
-    assert_eq!(result[0].1.source_index, 1, "wire index is left untouched");
-    assert!(
-        eq(result[1].0, from_ref(&first)),
-        "chunk-local index 0 resolves to the first article"
-    );
-    assert_eq!(result[1].1.establishment, "A");
-    assert_eq!(result[1].1.source_index, 0, "wire index is left untouched");
+    let batch = attach_sources(vec![action(1), action(0)], &chunk)?;
+    let sources: Vec<_> = batch
+        .iter()
+        .map(|(item, action)| (item.title.as_str(), action.source_index))
+        .collect();
+    assert_eq!(sources, [("second", 1), ("first", 0)]);
+    assert!(attach_sources(vec![action(7)], &chunk).is_err());
+    Ok(())
 }
 
 #[test]

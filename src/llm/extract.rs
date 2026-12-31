@@ -1,6 +1,7 @@
-use std::collections::VecDeque;
+use std::{collections::VecDeque, time::Duration};
 
 use anyhow::{Context, Result as AnyResult};
+use reqwest::{Client, Response};
 use serde_json::{Value, json};
 use tracing::{info, instrument, warn};
 
@@ -9,7 +10,7 @@ use crate::models::{Article, Candidate, LlmAction};
 use crate::report::{RunMetrics, RunReport};
 
 use super::{
-    groq::{Groq, Stage},
+    groq::{ENDPOINT, Groq, Stage},
     schema, triage,
 };
 
@@ -74,7 +75,7 @@ fn split<'a, T>(chunk: &'a [T], pending: &mut VecDeque<&'a [T]>, metrics: &mut R
     true
 }
 
-fn absolute<'a>(
+fn attach_sources<'a>(
     actions: Vec<LlmAction>,
     chunk: &[&'a Article],
 ) -> AnyResult<Vec<(&'a Article, LlmAction)>> {
@@ -118,107 +119,112 @@ impl RunReport {
     }
 }
 
-pub trait CompletionClient {
-    /// None asks the caller to split the batch when a model hit a limit and no model succeeded.
-    async fn run<T>(
-        &mut self,
-        stage: Stage,
-        input: &str,
-        metrics: &mut RunMetrics,
-        parse: impl Fn(&str) -> AnyResult<T>,
-    ) -> AnyResult<Option<T>>;
-}
-
-async fn batches<'a, I, T>(
-    client: &mut impl CompletionClient,
-    stage: Stage,
-    items: &'a [I],
-    metrics: &mut RunMetrics,
-    payload: impl Fn(&[I]) -> String,
-    parse: impl Fn(&str, &'a [I]) -> AnyResult<T>,
-) -> Vec<(&'a [I], T)> {
-    let (size, limit) = match stage {
-        Stage::Triage => (40, 16_000),
-        Stage::Extraction => (4, 13_000),
-    };
-    let mut pending: VecDeque<_> = items.chunks(size).collect();
-    let mut completed = Vec::new();
-    while let Some(chunk) = pending.pop_front() {
-        let input = payload(chunk);
-        let result = if input.len() > limit && chunk.len() > 1 {
-            Ok(None)
-        } else {
-            client
-                .run(stage, &input, metrics, |text| parse(text, chunk))
-                .await
-        };
-        let error = match result {
-            Ok(Some(value)) => {
-                completed.push((chunk, value));
-                continue;
-            }
-            Ok(None) if split(chunk, &mut pending, metrics) => continue,
-            Ok(None) => anyhow::anyhow!("single article exceeds model limits"),
-            Err(error) => error,
-        };
-        match stage {
-            Stage::Triage => metrics.triage_failures += 1,
-            Stage::Extraction => metrics.extraction_failures += 1,
-        }
-        warn!(?stage, %error, articles=chunk.len(), "batch failed");
-    }
-    completed
-}
-
 #[instrument(skip_all, fields(total = items.len(), model = %llm.model))]
 pub async fn extract(llm: &Llm, items: &[Article]) -> AnyResult<RunReport> {
-    Ok(process(&mut Groq::new(llm)?, items).await)
+    let client = Client::builder()
+        .timeout(Duration::from_secs(45))
+        .build()
+        .context("build Groq client")?;
+    let models = std::iter::once(&llm.model)
+        .chain(&llm.fallbacks)
+        .map(String::as_str);
+    let mut groq = Groq::new(models, async |body| {
+        client
+            .post(ENDPOINT)
+            .bearer_auth(llm.key.expose())
+            .json(body)
+            .send()
+            .await
+    });
+    Ok(groq.process(items).await)
 }
 
-async fn process(client: &mut impl CompletionClient, items: &[Article]) -> RunReport {
-    let mut output = RunReport {
-        articles_new: items.len(),
-        ..Default::default()
-    };
-    let mut articles = Vec::new();
-    for (chunk, indices) in batches(
-        client,
-        Stage::Triage,
-        items,
-        &mut output.metrics,
-        triage_payload,
-        |text, chunk| triage::parse_verdicts(text, chunk.len()),
-    )
-    .await
-    {
-        for (index, item) in chunk.iter().enumerate() {
-            if indices.binary_search(&index).is_ok() {
-                articles.push(item);
+impl<F: AsyncFnMut(&Value) -> reqwest::Result<Response>> Groq<'_, F> {
+    async fn batches<'a, I, T>(
+        &mut self,
+        stage: Stage,
+        items: &'a [I],
+        metrics: &mut RunMetrics,
+        payload: impl Fn(&[I]) -> String,
+        parse: impl Fn(&str, &'a [I]) -> AnyResult<T>,
+    ) -> Vec<(&'a [I], T)> {
+        let (size, limit) = match stage {
+            Stage::Triage => (40, 16_000),
+            Stage::Extraction => (4, 13_000),
+        };
+        let mut pending: VecDeque<_> = items.chunks(size).collect();
+        let mut completed = Vec::new();
+        while let Some(chunk) = pending.pop_front() {
+            let input = payload(chunk);
+            let result = if input.len() > limit && chunk.len() > 1 {
+                Ok(None)
             } else {
-                output.processed_urls.push(item.url.clone());
+                self.run(stage, &input, metrics, |text| parse(text, chunk))
+                    .await
+            };
+            let error = match result {
+                Ok(Some(value)) => {
+                    completed.push((chunk, value));
+                    continue;
+                }
+                Ok(None) if split(chunk, &mut pending, metrics) => continue,
+                Ok(None) => anyhow::anyhow!("single article exceeds model limits"),
+                Err(error) => error,
+            };
+            match stage {
+                Stage::Triage => metrics.triage_failures += 1,
+                Stage::Extraction => metrics.extraction_failures += 1,
+            }
+            warn!(?stage, %error, articles=chunk.len(), "batch failed");
+        }
+        completed
+    }
+
+    async fn process(&mut self, items: &[Article]) -> RunReport {
+        let mut output = RunReport {
+            articles_new: items.len(),
+            ..Default::default()
+        };
+        let mut articles = Vec::new();
+        for (chunk, indices) in self
+            .batches(
+                Stage::Triage,
+                items,
+                &mut output.metrics,
+                triage_payload,
+                |text, chunk| triage::parse_verdicts(text, chunk.len()),
+            )
+            .await
+        {
+            for (index, item) in chunk.iter().enumerate() {
+                if indices.contains(&index) {
+                    articles.push(item);
+                } else {
+                    output.processed_urls.push(item.url.clone());
+                }
             }
         }
+        output.metrics.selected = articles.len();
+        info!(relevant = articles.len(), total = items.len(), "llm triage");
+        for (chunk, batch) in self
+            .batches(
+                Stage::Extraction,
+                &articles,
+                &mut output.metrics,
+                |chunk| extraction_payload(chunk).to_string(),
+                |text, chunk| attach_sources(schema::parse_actions(text)?, chunk),
+            )
+            .await
+        {
+            output.record(chunk, batch);
+        }
+        info!(
+            candidates = output.candidates.len(),
+            degraded = output.degraded(),
+            "llm extraction done"
+        );
+        output
     }
-    output.metrics.selected = articles.len();
-    info!(relevant = articles.len(), total = items.len(), "llm triage");
-    for (chunk, batch) in batches(
-        client,
-        Stage::Extraction,
-        &articles,
-        &mut output.metrics,
-        |chunk| extraction_payload(chunk).to_string(),
-        |text, chunk| absolute(schema::parse_actions(text)?, chunk),
-    )
-    .await
-    {
-        output.record(chunk, batch);
-    }
-    info!(
-        candidates = output.candidates.len(),
-        degraded = output.degraded(),
-        "llm extraction done"
-    );
-    output
 }
 
 #[cfg(test)]

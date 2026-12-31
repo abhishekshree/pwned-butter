@@ -1,0 +1,42 @@
+"Maharashtra FDA"
+"Maharashtra Food and Drug Administration"
+"FDA Mumbai"
+"Tukaram Mundhe"
+"Maharashtra FDA" licence suspended
+"Maharashtra FDA" licence cancelled
+"Maharashtra FDA" seal
+"Maharashtra FDA" seizure
+"Maharashtra FDA" raid
+"Maharashtra FDA" restaurant hygiene
+"Maharashtra FDA" hotel dhaba eatery
+"Maharashtra FDA" "improvement notice"
+"Maharashtra FDA" expired cockroach
+"Maharashtra FDA" milk adulteration
+"Maharashtra FDA" chain restaurant
+Dominos OR "Pizza Hut" OR "Burger King" FDA Maharashtra
+KFC OR McDonalds OR Starbucks FDA licence Maharashtra
+Blinkit OR Zepto OR "Swiggy Instamart" FDA licence suspended
+Zomato OR Swiggy "cloud kitchen" FDA
+"Maharashtra FDA" Mumbai food safety
+"Maharashtra FDA" Pune
+"Maharashtra FDA" Nashik OR Thane OR Nagpur OR Aurangabad
+"licence suspended" "Safe Food" Maharashtra restaurant
+"Maharashtra FDA" prosecution
+"Food Safety and Standards" Maharashtra raid licence
+site:x.com "Maharashtra FDA"
+site:twitter.com "Maharashtra FDA"
+site:x.com "Maharashtra FDA" raid OR licence OR suspend
+site:x.com FDA Mumbai raid
+site:x.com "Tukaram Mundhe"
+site:x.com Mumbai restaurant FDA hygiene
+site:x.com Blinkit OR Zepto OR Instamart FDA
+FDA raid Mumbai restaurant
+FDA licence suspended Mumbai restaurant
+FDA sealed restaurant Mumbai
+Mumbai FDA restaurant reopens after suspension
+Pune FDA eatery allowed to reopen
+FDA action Pune hotel licence suspended
+FDA Thane restaurant licence suspended
+FDA Navi Mumbai food licence suspended
+FDA Maharashtra hotel sealed stock destroyed
+Maharashtra FDA licences suspended restaurants

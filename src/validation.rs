@@ -2,7 +2,6 @@ use anyhow::{Context, Result as AnyResult, bail};
 use chrono::NaiveDate;
 
 use crate::models::{Article, Candidate, CoveredCity, LlmAction, OutletType};
-use crate::rules::RULES;
 
 fn skip(article: &Article, reason: &str) -> Option<Candidate> {
     tracing::info!(url = %article.url, reason, "skipping unrelated record");
@@ -31,7 +30,6 @@ impl Candidate {
             .context("missing, invalid or post-publication action date")?;
         let details = bounded_field(action.details.as_deref(), 2000);
 
-        let config = &RULES.quality;
         if establishment.starts_with(['\'', '"', '‘', '“']) {
             bail!("quote-led establishment");
         }
@@ -40,25 +38,37 @@ impl Candidate {
             "{name} {}",
             details.as_deref().unwrap_or_default().to_lowercase()
         );
-        if config.no_action_yet.is_match(&text) {
+        if [
+            "awaits repl",
+            "awaiting respon",
+            "reply awaited",
+            "response awaited",
+            "seeks explanation",
+            "seeks reply",
+            "sought explanation",
+            "yet to respond",
+        ]
+        .iter()
+        .any(|phrase| text.contains(phrase))
+        {
             return Ok(skip(article, "no concrete action yet"));
         }
-        if config.product_words.is_match(&name) {
+        if ["tablet", "syrup", "medicine", "drug"]
+            .iter()
+            .any(|word| name.contains(word))
+        {
             return Ok(skip(article, "establishment is a product, not an outlet"));
         }
-        if config.regulator_words.is_match(&name) {
+        if name.contains("fda") {
             return Ok(skip(
                 article,
                 "establishment is the regulator, not an outlet",
             ));
         }
-        if establishment.split_whitespace().count() > config.max_establishment_words {
+        if establishment.split_whitespace().count() > 9 {
             bail!("establishment reads like a headline fragment");
         }
-        if details
-            .as_deref()
-            .is_none_or(|d| d.chars().count() < config.min_details_chars)
-        {
+        if details.as_deref().is_none_or(|d| d.chars().count() < 20) {
             bail!("no substantive details");
         }
 
