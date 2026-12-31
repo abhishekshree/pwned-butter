@@ -33,10 +33,49 @@ pub async fn seen_urls(pool: &PgPool, cutoff: Timestamp) -> AnyResult<HashSet<St
     )
 }
 
+#[derive(Debug, Clone)]
 struct ExistingAction {
     key: NormalizedEventKey,
     action_type: ActionType,
     action_date: Date,
+}
+
+impl ExistingAction {
+    fn from_row(
+        establishment: &str,
+        city: Option<&str>,
+        action_type: &str,
+        action_date: Date,
+    ) -> AnyResult<Self> {
+        let action_type = action_type
+            .parse()
+            .with_context(|| format!("parse stored action type {action_type:?}"))?;
+        Ok(Self {
+            key: EventKey::new(establishment, city.and_then(CoveredCity::parse)).normalized(),
+            action_type,
+            action_date,
+        })
+    }
+
+    fn from_candidate(row: &Candidate) -> Self {
+        Self {
+            key: EventKey::from_candidate(row).normalized(),
+            action_type: row.action_type,
+            action_date: row.action_date,
+        }
+    }
+}
+
+fn already_recorded(row: &Candidate, existing: &[ExistingAction]) -> bool {
+    let key = EventKey::from_candidate(row).normalized();
+    existing.iter().any(|action| {
+        same_event_scope(
+            row.action_type,
+            row.action_date,
+            action.action_type,
+            action.action_date,
+        ) && key.matches(&action.key)
+    })
 }
 
 async fn actions_in_windows(
@@ -53,15 +92,12 @@ async fn actions_in_windows(
 
     rows.into_iter()
         .map(|(establishment, city, action_type, action_date)| {
-            let action_type = action_type
-                .parse()
-                .with_context(|| format!("parse stored action type {action_type:?}"))?;
-            Ok(ExistingAction {
-                key: EventKey::new(&establishment, city.as_deref().and_then(CoveredCity::parse))
-                    .normalized(),
-                action_type,
-                action_date: action_date.to_jiff(),
-            })
+            ExistingAction::from_row(
+                &establishment,
+                city.as_deref(),
+                &action_type,
+                action_date.to_jiff(),
+            )
         })
         .collect()
 }
@@ -113,30 +149,30 @@ pub async fn upsert_actions(pool: &PgPool, rows: &[Candidate]) -> AnyResult<usiz
     .await
     .context("serialize action upserts")?;
 
-    let mut existing = actions_in_windows(&mut tx, &dates).await?;
+    let existing = actions_in_windows(&mut tx, &dates).await?;
+    let inserted = insert_batch(rows, existing, async |row| {
+        insert_action(&mut tx, row).await
+    })
+    .await?;
+    tx.commit().await?;
+    Ok(inserted)
+}
+
+async fn insert_batch(
+    rows: &[Candidate],
+    mut existing: Vec<ExistingAction>,
+    mut insert: impl AsyncFnMut(&Candidate) -> AnyResult<bool>,
+) -> AnyResult<usize> {
     let mut inserted = 0;
-    for r in rows {
-        let key = EventKey::from_candidate(r).normalized();
-        if existing.iter().any(|action| {
-            same_event_scope(
-                r.action_type,
-                r.action_date,
-                action.action_type,
-                action.action_date,
-            ) && key.matches(&action.key)
-        }) {
+    for row in rows {
+        if already_recorded(row, &existing) {
             continue;
         }
-        if insert_action(&mut tx, r).await? {
+        if insert(row).await? {
             inserted += 1;
-            existing.push(ExistingAction {
-                key,
-                action_type: r.action_type,
-                action_date: r.action_date,
-            });
+            existing.push(ExistingAction::from_candidate(row));
         }
     }
-    tx.commit().await?;
     Ok(inserted)
 }
 
@@ -184,3 +220,7 @@ pub async fn fail_run(pool: &PgPool, run_id: i64, error: &str) -> AnyResult<()> 
     .await?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "db_test.rs"]
+mod tests;
