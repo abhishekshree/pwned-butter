@@ -1,11 +1,11 @@
 use std::cmp::Reverse;
 use std::collections::HashSet;
+use std::future::Future;
 use std::hash::BuildHasher;
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result as AnyResult};
-use chrono::DateTime;
 use futures_util::{StreamExt, stream};
 use rss::Channel;
 use scraper::{Html, Selector};
@@ -52,7 +52,7 @@ fn description_snippet(raw: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
-// Retry once for transient 503s.
+// Retry once after any feed fetch failure.
 async fn fetch_feed(client: &reqwest::Client, url: &str) -> AnyResult<Vec<Article>> {
     let first = match fetch_feed_once(client, url).await {
         Ok(items) => return Ok(items),
@@ -66,7 +66,13 @@ async fn fetch_feed(client: &reqwest::Client, url: &str) -> AnyResult<Vec<Articl
 
 async fn fetch_feed_once(client: &reqwest::Client, url: &str) -> AnyResult<Vec<Article>> {
     let (_, bytes) = download(client, url).await.context("download RSS feed")?;
-    let channel = Channel::read_from(&bytes[..]).context("rss parse")?;
+    tokio::task::spawn_blocking(move || parse_feed(&bytes))
+        .await
+        .context("parse RSS feed")?
+}
+
+fn parse_feed(bytes: &[u8]) -> AnyResult<Vec<Article>> {
+    let channel = Channel::read_from(bytes).context("rss parse")?;
     Ok(channel
         .items()
         .iter()
@@ -82,8 +88,8 @@ async fn fetch_feed_once(client: &reqwest::Client, url: &str) -> AnyResult<Vec<A
                 source: item.source().and_then(|s| s.title()).map(str::to_owned),
                 published: item
                     .pub_date()
-                    .and_then(|d| DateTime::parse_from_rfc2822(d).ok())
-                    .map(|dt| dt.to_utc()),
+                    .and_then(|d| jiff::fmt::rfc2822::parse(d).ok())
+                    .map(|dt| dt.timestamp()),
                 snippet: item.description().and_then(description_snippet),
             })
         })
@@ -93,11 +99,10 @@ async fn fetch_feed_once(client: &reqwest::Client, url: &str) -> AnyResult<Vec<A
 #[instrument(skip(client))]
 pub async fn fetch_items(client: &reqwest::Client) -> AnyResult<Vec<Article>> {
     let queries = include_str!("queries.txt").lines();
-    let mut feeds = stream::iter(queries)
-        .map(|query| async move { fetch_feed(client, &news_url(query)).await })
-        .buffered(4);
+    let feeds = queries.map(|query| async move { fetch_feed(client, &news_url(query)).await });
+    let feeds = collect_ordered(feeds, 4).await;
     let mut items = Vec::new();
-    while let Some(res) = feeds.next().await {
+    for res in feeds {
         match res {
             Ok(found) => items.extend(found),
             Err(e) => warn!("rss query failed: {e}"),
@@ -110,6 +115,21 @@ pub async fn fetch_items(client: &reqwest::Client) -> AnyResult<Vec<Article>> {
         "no articles seen; news fetch returned nothing"
     );
     Ok(items)
+}
+
+async fn collect_ordered<T, F>(jobs: impl IntoIterator<Item = F>, concurrency: usize) -> Vec<T>
+where
+    F: Future<Output = T>,
+{
+    // Refill concurrency as soon as any job completes, then restore source order.
+    let mut results = stream::iter(jobs)
+        .enumerate()
+        .map(|(index, job)| async move { (index, job.await) })
+        .buffer_unordered(concurrency)
+        .collect::<Vec<_>>()
+        .await;
+    results.sort_unstable_by_key(|(index, _)| *index);
+    results.into_iter().map(|(_, result)| result).collect()
 }
 
 fn enforcement_score(item: &Article) -> usize {
@@ -239,11 +259,13 @@ async fn download(client: &reqwest::Client, url: &str) -> AnyResult<(String, Vec
 
 async fn fetch_article(client: &reqwest::Client, url: &str) -> AnyResult<FetchedArticle> {
     let (final_url, bytes) = download(client, url).await.context("download article")?;
-    let text = String::from_utf8_lossy(&bytes);
-    Ok(FetchedArticle {
-        final_url,
-        snippet: extract_snippet(&text),
+    let snippet = tokio::task::spawn_blocking(move || {
+        let text = String::from_utf8_lossy(&bytes);
+        extract_snippet(&text)
     })
+    .await
+    .context("parse article HTML")?;
+    Ok(FetchedArticle { final_url, snippet })
 }
 
 /// RSS descriptions that only repeat the headline give the extractor nothing
@@ -274,23 +296,21 @@ pub async fn enrich(
     seen: HashSet<String, impl BuildHasher>,
 ) -> AnyResult<Vec<Article>> {
     let items = select_for_enrichment(items, &seen, MAX_ITEMS);
-    let results = stream::iter(items)
-        .map(|item| async move {
-            let result = fetch_article(client, &item.url).await;
-            (item, result)
-        })
-        .buffered(8);
-    collect_articles(results, seen).await
+    let jobs = items.into_iter().map(|item| async move {
+        let result = fetch_article(client, &item.url).await;
+        (item, result)
+    });
+    let results = collect_ordered(jobs, 8).await;
+    collect_articles(results, seen)
 }
 
-async fn collect_articles(
-    results: impl futures_util::Stream<Item = (Article, AnyResult<FetchedArticle>)>,
+fn collect_articles(
+    results: impl IntoIterator<Item = (Article, AnyResult<FetchedArticle>)>,
     mut seen: HashSet<String, impl BuildHasher>,
 ) -> AnyResult<Vec<Article>> {
-    let mut results = std::pin::pin!(results);
     let mut out = Vec::new();
     let mut unreadable = 0;
-    while let Some((item, res)) = results.next().await {
+    for (item, res) in results {
         let fetched = res
             .inspect_err(|error| warn!(url = %item.url, %error, "article fetch failed"))
             .ok();

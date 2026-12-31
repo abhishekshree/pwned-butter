@@ -1,5 +1,8 @@
 use anyhow::{Context, Result as AnyResult, bail};
-use chrono::NaiveDate;
+use jiff::{
+    civil::Date,
+    tz::{Offset, TimeZone},
+};
 
 use crate::models::{Article, Candidate, CoveredCity, LlmAction, OutletType};
 
@@ -17,15 +20,16 @@ impl Candidate {
         let Some(city) = CoveredCity::parse(&city) else {
             return Ok(skip(article, "outside covered cities"));
         };
+        let india = TimeZone::fixed(Offset::from_seconds(19_800)?);
         let action_date = action
             .action_date
             .as_deref()
-            .and_then(|raw| NaiveDate::parse_from_str(raw.trim(), "%Y-%m-%d").ok())
+            .and_then(|raw| Date::strptime("%Y-%m-%d", raw.trim()).ok())
             // RSS timestamps are UTC, but the outlet's calendar day is in India.
             .filter(|date| {
-                article.published.is_none_or(|published| {
-                    *date <= (published + chrono::Duration::minutes(330)).date_naive()
-                })
+                article
+                    .published
+                    .is_none_or(|published| *date <= published.to_zoned_datetime(india).date())
             })
             .context("missing, invalid or post-publication action date")?;
         let details = bounded_field(action.details.as_deref(), 2000);

@@ -1,10 +1,11 @@
 use std::fs::{self, File};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result as AnyResult};
-use chrono::{Duration as ChronoDuration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use reqwest::Client;
+use serde::Serialize;
 use serde_json::json;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
@@ -27,18 +28,25 @@ async fn main() -> AnyResult<()> {
         .with_writer(std::io::stderr)
         .with_target(false)
         .with_filter(filter);
-    let artifacts = if let Some(dir) = dir {
+    let (artifacts, log_guard) = if let Some(dir) = dir {
         fs::create_dir_all(dir).context("create artifact directory")?;
         let file = File::create(dir.join("llm.jsonl")).context("create Groq log")?;
-        Some(
-            fmt::layer()
-                .json()
-                .with_writer(file)
-                .with_filter(EnvFilter::new("artifact=debug")),
+        let (writer, guard) = tracing_appender::non_blocking::NonBlockingBuilder::default()
+            .lossy(false)
+            .finish(file);
+        (
+            Some(
+                fmt::layer()
+                    .json()
+                    .with_writer(writer)
+                    .with_filter(EnvFilter::new("artifact=debug")),
+            ),
+            Some(guard),
         )
     } else {
-        None
+        (None, None)
     };
+    let _log_guard = log_guard;
     tracing::subscriber::set_global_default(
         tracing_subscriber::registry().with(stderr).with(artifacts),
     )
@@ -54,23 +62,19 @@ async fn main() -> AnyResult<()> {
     let run_id = db::begin_run(&pool).await?;
 
     let result: AnyResult<_> = async {
-        let seen = Utc::now() - ChronoDuration::days(SEEN_DAYS);
+        let seen = Timestamp::now().checked_sub(SignedDuration::from_hours(SEEN_DAYS * 24))?;
 
         let started = Instant::now();
         let (items, already_seen) =
             tokio::try_join!(news::fetch_items(&http), db::seen_urls(&pool, seen))?;
         let feed = started.elapsed().as_secs_f64();
-        if let Some(dir) = dir {
-            artifacts::write_json(dir, "items.json", &items)?;
-        }
+        let items = save_artifact(dir, "items.json", items).await?;
 
         let started = Instant::now();
         let articles_seen = items.len();
         let articles = news::enrich(&http, items, already_seen).await?;
         let enrichment = started.elapsed().as_secs_f64();
-        if let Some(dir) = dir {
-            artifacts::write_json(dir, "articles.json", &articles)?;
-        }
+        let articles = save_artifact(dir, "articles.json", articles).await?;
 
         let started = Instant::now();
         let mut report = groq.process(&articles).await;
@@ -82,9 +86,9 @@ async fn main() -> AnyResult<()> {
 
         report.articles_seen = articles_seen;
         report.actions_skipped = report.candidates.len() - report.actions_upserted;
-        let Some(dir) = dir else {
+        if dir.is_none() {
             return Ok(report);
-        };
+        }
         let mut run = json!(report);
         run["degraded"] = json!(report.degraded());
         run["model"] = json!(llm.model);
@@ -92,7 +96,7 @@ async fn main() -> AnyResult<()> {
             "feed_fetch": feed, "article_enrichment": enrichment,
             "llm": inference, "database_upsert": writes
         });
-        artifacts::write_json(dir, "run.json", &run)?;
+        save_artifact(dir, "run.json", run).await?;
         Ok(report)
     }
     .await;
@@ -118,4 +122,20 @@ async fn main() -> AnyResult<()> {
         "scrape complete"
     );
     Ok(())
+}
+
+async fn save_artifact<T>(dir: Option<&Path>, name: &'static str, value: T) -> AnyResult<T>
+where
+    T: Serialize + Send + 'static,
+{
+    let Some(dir) = dir else {
+        return Ok(value);
+    };
+    let dir = dir.to_owned();
+    tokio::task::spawn_blocking(move || -> AnyResult<T> {
+        artifacts::write_json(&dir, name, &value)?;
+        Ok(value)
+    })
+    .await
+    .context("write artifact task")?
 }

@@ -120,6 +120,12 @@ fn same_chain_in_different_cities_is_not_the_same_event() {
 }
 
 #[test]
+fn possessive_name_matching_keeps_existing_boundaries() {
+    assert!(same_event("Mumbai's Kitchen", "Mumbai Kitchen"));
+    assert!(!same_event("Mumbai's", "Mumbai"));
+}
+
+#[test]
 fn spelling_variants_match_without_merging_distinct_names() {
     for (left, right) in [
         ("A.N.B. Milk & Mava Centre", "ANB Milk and Mava Centre"),

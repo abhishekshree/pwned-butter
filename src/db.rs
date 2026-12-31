@@ -2,13 +2,14 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use anyhow::{Context, Result as AnyResult};
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::{Timestamp, civil::Date};
+use jiff_sqlx::ToSqlx;
 use serde_json::json;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
 use crate::config::SecretString;
-use crate::matching::EventKey;
+use crate::matching::{EventKey, NormalizedEventKey, same_event_scope};
 use crate::models::{ActionType, Candidate, CoveredCity};
 use crate::report::RunReport;
 
@@ -21,102 +22,119 @@ pub async fn pool(database_url: &SecretString) -> AnyResult<PgPool> {
         .context("connect to neon")
 }
 
-pub async fn seen_urls(pool: &PgPool, cutoff: DateTime<Utc>) -> AnyResult<HashSet<String>> {
-    // Give an incomplete source one more attempt within the seen window,
-    // even if another outlet from the same roundup was already inserted.
-    Ok(sqlx::query_scalar::<_, String>(
-        "WITH retries AS (
-             SELECT jsonb_array_elements_text(details->'retry_urls') AS url
-             FROM fetch_runs WHERE started_at > $1
-         )
-         SELECT source_url FROM actions WHERE created_at > $1
-         EXCEPT SELECT url FROM retries
-         UNION SELECT url FROM retries GROUP BY url HAVING count(*) >= 2
-         UNION
-             SELECT jsonb_array_elements_text(details->'processed_urls')
-             FROM fetch_runs WHERE started_at > $1",
+pub async fn seen_urls(pool: &PgPool, cutoff: Timestamp) -> AnyResult<HashSet<String>> {
+    Ok(
+        sqlx::query_scalar::<_, String>(include_str!("db/seen_urls.sql"))
+            .bind(cutoff.to_sqlx())
+            .fetch_all(pool)
+            .await?
+            .into_iter()
+            .collect(),
     )
-    .bind(cutoff)
-    .fetch_all(pool)
-    .await?
-    .into_iter()
-    .collect())
 }
 
-const INSERT_SQL: &str = "INSERT INTO actions (
-            establishment, area, city, brand, operator, outlet_type, action_type,
-            action_date, violations, compliance_score, fssai_number, details,
-            platforms, source_url, source_publisher, source_headline, published_at
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
-         ON CONFLICT DO NOTHING";
+struct ExistingAction {
+    key: NormalizedEventKey,
+    action_type: ActionType,
+    action_date: Date,
+}
 
-/// Same action type anywhere in the window, or a different type on the same
-/// day. Reopenings stay separate so a suspension is not swallowed.
-fn same_event_scope(
-    candidate_type: ActionType,
-    candidate_date: NaiveDate,
-    row_type: &str,
-    row_date: NaiveDate,
-) -> bool {
-    let Ok(row_type) = row_type.parse::<ActionType>() else {
-        return false;
-    };
-    if row_type == candidate_type {
-        return true;
-    }
-    if candidate_type == ActionType::Reopened || row_type == ActionType::Reopened {
-        return false;
-    }
-    row_date == candidate_date
+async fn actions_in_windows(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    dates: &[Date],
+) -> AnyResult<Vec<ExistingAction>> {
+    let dates = dates.iter().map(|date| date.to_sqlx()).collect::<Vec<_>>();
+    let rows: Vec<(String, Option<String>, String, jiff_sqlx::Date)> =
+        sqlx::query_as(include_str!("db/actions_in_windows.sql"))
+            .bind(dates.as_slice())
+            .fetch_all(&mut **tx)
+            .await
+            .context("load nearby actions for deduplication")?;
+
+    rows.into_iter()
+        .map(|(establishment, city, action_type, action_date)| {
+            let action_type = action_type
+                .parse()
+                .with_context(|| format!("parse stored action type {action_type:?}"))?;
+            Ok(ExistingAction {
+                key: EventKey::new(&establishment, city.as_deref().and_then(CoveredCity::parse))
+                    .normalized(),
+                action_type,
+                action_date: action_date.to_jiff(),
+            })
+        })
+        .collect()
+}
+
+async fn insert_action(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    row: &Candidate,
+) -> AnyResult<bool> {
+    let result = sqlx::query(include_str!("db/insert_action.sql"))
+        .bind(&row.establishment)
+        .bind(&row.area)
+        .bind(row.city.as_str())
+        .bind(&row.brand)
+        .bind(&row.operator)
+        .bind(row.outlet_type.map(<&'static str>::from))
+        .bind(<&'static str>::from(row.action_type))
+        .bind(row.action_date.to_sqlx())
+        .bind(&row.violations)
+        .bind(row.compliance_score)
+        .bind(&row.fssai_number)
+        .bind(&row.details)
+        .bind(&row.platforms)
+        .bind(&row.source_url)
+        .bind(&row.source_publisher)
+        .bind(&row.source_headline)
+        .bind(row.published_at.map(ToSqlx::to_sqlx))
+        .execute(&mut **tx)
+        .await
+        .context("insert action")?;
+    Ok(result.rows_affected() > 0)
 }
 
 /// `EventKey` is the dedup authority; the SQL EXCLUDE constraint is the backstop.
 pub async fn upsert_actions(pool: &PgPool, rows: &[Candidate]) -> AnyResult<usize> {
+    if rows.is_empty() {
+        return Ok(0);
+    }
+
+    let mut dates = rows.iter().map(|row| row.action_date).collect::<Vec<_>>();
+    dates.sort_unstable();
+    dates.dedup();
+
     let mut tx = pool.begin().await?;
+    // Serialize application writers so the prefetch sees the prior batch.
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('fda-mumbai-tracker:actions-upsert', 0))",
+    )
+    .execute(&mut *tx)
+    .await
+    .context("serialize action upserts")?;
+
+    let mut existing = actions_in_windows(&mut tx, &dates).await?;
     let mut inserted = 0;
     for r in rows {
-        // Two inclusive five-day SQL ranges overlap up to ten days apart.
-        let key = EventKey::from_candidate(r);
-        let candidates: Vec<(String, Option<String>, String, NaiveDate)> = sqlx::query_as(
-            "SELECT establishment, city, action_type, action_date FROM actions
-                 WHERE action_date BETWEEN $1 - 10 AND $1 + 10",
-        )
-        .bind(r.action_date)
-        .fetch_all(&mut *tx)
-        .await
-        .context("load nearby actions for deduplication")?;
-        if candidates.iter().any(|(name, city, row_type, row_date)| {
-            same_event_scope(r.action_type, r.action_date, row_type, *row_date)
-                && key.matches(&EventKey::new(
-                    name,
-                    city.as_deref().and_then(CoveredCity::parse),
-                ))
+        let key = EventKey::from_candidate(r).normalized();
+        if existing.iter().any(|action| {
+            same_event_scope(
+                r.action_type,
+                r.action_date,
+                action.action_type,
+                action.action_date,
+            ) && key.matches(&action.key)
         }) {
             continue;
         }
-        inserted += usize::try_from(
-            sqlx::query(INSERT_SQL)
-                .bind(&r.establishment)
-                .bind(&r.area)
-                .bind(r.city.as_str())
-                .bind(&r.brand)
-                .bind(&r.operator)
-                .bind(r.outlet_type.map(<&'static str>::from))
-                .bind(<&'static str>::from(r.action_type))
-                .bind(r.action_date)
-                .bind(&r.violations)
-                .bind(r.compliance_score)
-                .bind(&r.fssai_number)
-                .bind(&r.details)
-                .bind(&r.platforms)
-                .bind(&r.source_url)
-                .bind(&r.source_publisher)
-                .bind(&r.source_headline)
-                .bind(r.published_at)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected(),
-        )?;
+        if insert_action(&mut tx, r).await? {
+            inserted += 1;
+            existing.push(ExistingAction {
+                key,
+                action_type: r.action_type,
+                action_date: r.action_date,
+            });
+        }
     }
     tx.commit().await?;
     Ok(inserted)
@@ -166,7 +184,3 @@ pub async fn fail_run(pool: &PgPool, run_id: i64, error: &str) -> AnyResult<()> 
     .await?;
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "db_test.rs"]
-mod tests;

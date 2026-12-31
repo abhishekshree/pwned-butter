@@ -16,7 +16,7 @@ Confirm the action date for each outlet. Permission to reopen alone is insuffici
 
 ## Preview the transaction
 
-Replace the example in `manual_backfill.sql` with reviewed rows. Double embedded single quotes.
+Save the SQL below as `manual_backfill.sql` with reviewed rows in place of the example. Double embedded single quotes.
 
 ```sql
 BEGIN;

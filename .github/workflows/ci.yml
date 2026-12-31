@@ -7,7 +7,6 @@ on:
 
 permissions:
   contents: read
-  checks: write
 
 jobs:
   check:
@@ -22,9 +21,9 @@ jobs:
         with:
           tool: nextest
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test --doc
-      - run: cargo nextest run --profile ci --all-features
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --doc --locked
+      - run: cargo nextest run --profile ci --all-features --all-targets --locked
       - if: always()
         uses: actions/upload-artifact@v7
         with:

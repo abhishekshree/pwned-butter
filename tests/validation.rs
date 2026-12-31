@@ -1,11 +1,11 @@
 #![allow(clippy::expect_used)]
 
-use chrono::{TimeZone, Utc};
+use jiff::Timestamp;
 
 use fda_mumbai_tracker::models::{ActionType, LlmAction};
 use fda_mumbai_tracker::models::{Article, Candidate, CoveredCity};
 
-fn article(published: Option<chrono::DateTime<Utc>>) -> Article {
+fn article(published: Option<Timestamp>) -> Article {
     Article {
         title: "Domino's licence suspended in Mumbai".into(),
         url: "https://a.test/1".into(),
@@ -28,10 +28,8 @@ fn action() -> LlmAction {
     }
 }
 
-fn published() -> chrono::DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 11, 18, 9, 0, 0)
-        .single()
-        .expect("valid test date")
+fn published() -> Timestamp {
+    "2026-11-18T09:00:00Z".parse().expect("valid test date")
 }
 
 #[test]
@@ -127,9 +125,30 @@ fn late_utc_publication_allows_the_next_indian_calendar_day() {
     let mut record = action();
     record.action_date = Some("2026-12-23".into());
     record.action_type = ActionType::Reopened;
-    let published = Utc.with_ymd_and_hms(2026, 12, 22, 19, 0, 0).single();
-    let result = Candidate::try_new(record, &article(published))
+    let published = "2026-12-22T19:00:00Z"
+        .parse::<Timestamp>()
+        .expect("valid UTC publication timestamp");
+    let result = Candidate::try_new(record, &article(Some(published)))
         .expect("complete")
         .expect("already Dec 23 in India");
     assert_eq!(result.action_type, ActionType::Reopened);
+}
+
+#[test]
+fn action_date_requires_the_prompt_calendar_date_format() {
+    for date in ["2026-12-23T00:00:00", "20261223", "2026-02-30"] {
+        let mut record = action();
+        record.action_date = Some(date.into());
+        assert!(
+            Candidate::try_new(record, &article(None)).is_err(),
+            "non-date prompt value was accepted: {date}"
+        );
+    }
+
+    let mut record = action();
+    record.action_date = Some(" 2026-08-11 ".into());
+    assert!(
+        Candidate::try_new(record, &article(None)).is_ok(),
+        "surrounding whitespace should be trimmed before date validation"
+    );
 }

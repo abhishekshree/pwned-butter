@@ -29,4 +29,4 @@ cargo run --offline --example evaluate -- predictions.json
 
 The evaluator uses production validation and name matching. It reports triage and action precision and recall, rejected records and per-case misses. A missing denominator gives `null`. The empty file template predicts nothing.
 
-The [cases](../examples/evaluation/cases.json) summarize known failures. Use a larger held-out set of full articles before ranking prompts or removing triage. Compare missed outlets, false positives and token usage on the same inputs.
+The [cases](../examples/evaluation/cases.json) summarize known failures. Use a larger held-out set of full articles before ranking prompts or removing triage. Compare missed outlets, false positives and token usage on the same inputs. Schema compliance checks output shape, not whether an article supports a claim; live model quality remains unverified.

@@ -10,7 +10,7 @@ Copy `.env.example` to `.env`. Set `DATABASE_URL` for Postgres and `GROQ_API_KEY
 
 ```sh
 cargo run --bin migrate
-cargo run --release --bin local_scrape
+cargo run --release
 ```
 
 The [dashboard](web/README.md) reads from Neon. To change the default Qwen and GPT-OSS order, set `GROQ_MODEL` and comma-separated `GROQ_FALLBACKS`. Check [Groq limits](https://console.groq.com/docs/rate-limits) first.
@@ -19,6 +19,6 @@ The [dashboard](web/README.md) reads from Neon. To change the default Qwen and G
 
 Check `fetch_runs.status` and `details` even when inserts are zero. Completed URLs stay cached for 21 days. Failed batches remain eligible for retry. Set `ARTIFACT_DIR` to save inputs, Groq exchanges and the run summary. Set the Actions secret `HEALTHCHECKS_PING_URL` for failure alerts.
 
-Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo nextest run --locked`.
+Run `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --doc --locked` and `cargo nextest run --profile ci --all-features --all-targets --locked`.
 
 [Data review](docs/data-review.md) · [Manual backfill](docs/manual-backfill.md) · [Offline evaluation](docs/evaluation.md) · [MIT](LICENSE)

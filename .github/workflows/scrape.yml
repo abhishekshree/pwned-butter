@@ -15,9 +15,6 @@ concurrency:
 
 env:
   ARTIFACT_DIR: /tmp/artifacts
-  # I/O-bound job: fat LTO is build time with no runtime payoff here.
-  CARGO_PROFILE_RELEASE_LTO: thin
-  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
 
 jobs:
   scrape:
@@ -43,7 +40,7 @@ jobs:
       - name: Build
         id: build
         timeout-minutes: 15
-        run: cargo build --release --bins
+        run: cargo build --release --bins --locked
 
       - name: Apply migrations
         id: migrations

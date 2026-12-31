@@ -218,7 +218,7 @@ fn triage_payload_includes_bounded_evidence() -> AnyResult<()> {
         title: "FDA suspends licence".into(),
         url: "https://example.test/a/long/path/that/wastes/tokens".into(),
         source: Some("Times".into()),
-        published: Some(chrono::DateTime::UNIX_EPOCH),
+        published: Some(jiff::Timestamp::UNIX_EPOCH),
         snippet: Some("x".repeat(1000)),
     };
     let payload = triage_payload(&[item]);

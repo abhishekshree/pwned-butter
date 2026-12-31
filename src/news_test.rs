@@ -2,12 +2,15 @@
 
 use std::collections::HashSet;
 use std::fmt::Write;
+use std::time::Duration as StdDuration;
 
-use chrono::{Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
+use tokio::sync::Notify;
+use tokio::time::timeout;
 
 use super::{
-    FetchedArticle, article_url, canonical, description_snippet, extract_snippet, fallback_snippet,
-    select_for_enrichment,
+    FetchedArticle, article_url, canonical, collect_ordered, description_snippet, extract_snippet,
+    fallback_snippet, parse_feed, select_for_enrichment,
 };
 use crate::models::Article;
 
@@ -44,8 +47,49 @@ bing description -> Some("FDA suspended the licence over & pests.")
 }
 
 #[test]
+fn rss_items_keep_source_fields_and_clean_descriptions() -> anyhow::Result<()> {
+    let feed = br#"<?xml version="1.0"?><rss version="2.0"><channel><title>Mumbai FDA</title><link>https://example.test</link><description>Actions</description><item><title>FDA suspended a licence</title><link>https://example.test/story</link><source url="https://example.test">Mumbai FDA</source><pubDate>Wed, 18 Nov 2026 09:00:00 GMT</pubDate><description><![CDATA[<p>Suspended over pests &amp; poor storage.</p>]]></description></item></channel></rss>"#;
+    let items = parse_feed(feed)?;
+
+    assert_eq!(items.len(), 1, "RSS item was not parsed");
+    let item = items.first().expect("one parsed RSS item");
+    assert_eq!(item.title, "FDA suspended a licence");
+    assert_eq!(item.url, "https://example.test/story");
+    assert_eq!(item.source.as_deref(), Some("Mumbai FDA"));
+    assert_eq!(
+        item.published,
+        Some("2026-11-18T09:00:00Z".parse::<Timestamp>()?)
+    );
+    assert_eq!(
+        item.snippet.as_deref(),
+        Some("Suspended over pests & poor storage.")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn unordered_fetches_start_followups_before_slow_first_finishes() {
+    let progressed = Notify::new();
+    let jobs = (0..3).map(|index| {
+        let progressed = &progressed;
+        async move {
+            match index {
+                0 => progressed.notified().await,
+                2 => progressed.notify_one(),
+                _ => {}
+            }
+            index
+        }
+    });
+    let results = timeout(StdDuration::from_secs(2), collect_ordered(jobs, 2))
+        .await
+        .expect("follow-up jobs stalled behind the pending first job");
+    assert_eq!(results, vec![0, 1, 2], "results lost input order");
+}
+
+#[test]
 fn prioritises_explicit_enforcement_before_generic_news() {
-    let now = Utc::now();
+    let now = Timestamp::now();
     let generic = Article {
         title: "Maharashtra food trends this Diwali".into(),
         url: "https://example.test/generic".into(),
@@ -57,7 +101,7 @@ fn prioritises_explicit_enforcement_before_generic_news() {
         title: "Maharashtra FDA orders restaurant to cease business after raid".into(),
         url: "https://example.test/action".into(),
         source: None,
-        published: Some(now - Duration::hours(2)),
+        published: Some(now - SignedDuration::from_hours(2)),
         snippet: None,
     };
     let selected = select_for_enrichment(vec![generic, action], &HashSet::new(), 1);
@@ -191,8 +235,8 @@ fn title_only_page_uses_rss_evidence_after_redirect() {
     assert_eq!(text, item.snippet);
 }
 
-#[tokio::test]
-async fn failed_downloads_are_distinct_from_an_already_seen_feed() {
+#[test]
+fn failed_downloads_are_distinct_from_an_already_seen_feed() {
     let item = Article {
         title: "Mumbai update".into(),
         url: "https://example.test".into(),
@@ -200,16 +244,11 @@ async fn failed_downloads_are_distinct_from_an_already_seen_feed() {
         source: None,
         snippet: None,
     };
-    let failed = || futures_util::stream::iter([(item.clone(), Err(anyhow::anyhow!("blocked")))]);
-    assert!(
-        super::collect_articles(failed(), HashSet::new())
-            .await
-            .is_err()
-    );
+    let failed = || vec![(item.clone(), Err(anyhow::anyhow!("blocked")))];
+    assert!(super::collect_articles(failed(), HashSet::new()).is_err());
     let seen = HashSet::from([item.url.clone()]);
     assert!(
         super::collect_articles(failed(), seen)
-            .await
             .expect("already seen")
             .is_empty()
     );
@@ -234,8 +273,8 @@ fn ranking_counts_distinct_signals_in_article_text() {
     }
 }
 
-#[tokio::test]
-async fn redirects_keep_first_readable_story_and_skip_known_urls() -> anyhow::Result<()> {
+#[test]
+fn redirects_keep_first_readable_story_and_skip_known_urls() -> anyhow::Result<()> {
     let story = |title: &str, url: &str, text: Option<&str>| {
         let item = Article {
             title: title.into(),
@@ -250,13 +289,13 @@ async fn redirects_keep_first_readable_story_and_skip_known_urls() -> anyhow::Re
         };
         (item, Ok(fetched))
     };
-    let results = futures_util::stream::iter([
+    let results = vec![
         story("old", "known", Some("old")),
         story("blocked", "same", None),
         story("first", "same", Some("body")),
         story("second", "same", Some("other")),
-    ]);
-    let articles = super::collect_articles(results, HashSet::from(["known".into()])).await?;
+    ];
+    let articles = super::collect_articles(results, HashSet::from(["known".into()]))?;
     assert_eq!(
         articles
             .iter()

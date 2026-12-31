@@ -1,4 +1,4 @@
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::{Timestamp, civil::Date};
 use serde::{Deserialize, Serialize};
 use strum::{Display, EnumIter, EnumString, IntoEnumIterator, IntoStaticStr, VariantNames};
 
@@ -121,7 +121,7 @@ pub struct Article {
     pub title: String,
     pub url: String,
     pub source: Option<String>,
-    pub published: Option<DateTime<Utc>>,
+    pub published: Option<Timestamp>,
     pub snippet: Option<String>,
 }
 
@@ -135,7 +135,7 @@ pub struct Candidate {
     pub operator: Option<String>,
     pub outlet_type: Option<OutletType>,
     pub action_type: ActionType,
-    pub action_date: NaiveDate,
+    pub action_date: Date,
     pub violations: Vec<String>,
     pub compliance_score: Option<i32>,
     pub fssai_number: Option<String>,
@@ -144,5 +144,5 @@ pub struct Candidate {
     pub source_url: String,
     pub source_publisher: Option<String>,
     pub source_headline: Option<String>,
-    pub published_at: Option<DateTime<Utc>>,
+    pub published_at: Option<Timestamp>,
 }

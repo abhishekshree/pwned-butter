@@ -1,6 +1,7 @@
+use jiff::civil::Date;
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
-use crate::models::{Candidate, CoveredCity};
+use crate::models::{ActionType, Candidate, CoveredCity};
 
 fn normalize_name(name: &str) -> String {
     name.to_lowercase()
@@ -71,17 +72,40 @@ impl<'a> EventKey<'a> {
         Self::new(&c.establishment, Some(c.city))
     }
 
+    pub(crate) fn normalized(self) -> NormalizedEventKey {
+        let without_possessive = has_possessive(self.establishment).then(|| {
+            let lowercase = self.establishment.to_lowercase();
+            normalize_name(&lowercase.replace("’s ", " ").replace("'s ", " "))
+        });
+        NormalizedEventKey {
+            establishment: normalize_name(self.establishment),
+            without_possessive,
+            city: self.city,
+        }
+    }
+
     /// Exact name or an appended locality.
     #[must_use]
     pub fn matches(&self, other: &Self) -> bool {
+        self.normalized().matches(&other.normalized())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NormalizedEventKey {
+    establishment: String,
+    without_possessive: Option<String>,
+    city: Option<CoveredCity>,
+}
+
+impl NormalizedEventKey {
+    #[must_use]
+    pub(crate) fn matches(&self, other: &Self) -> bool {
         if self.city.zip(other.city).is_some_and(|(a, b)| a != b) {
             return false;
         }
-        let (a, b) = (
-            normalize_name(self.establishment),
-            normalize_name(other.establishment),
-        );
-        if a == b || extends(&a, &b) || extends(&b, &a) {
+        let (a, b) = (&self.establishment, &other.establishment);
+        if a == b || extends(a, b) || extends(b, a) {
             return true;
         }
         // Limit spacing and possessive variants to full multi-word names.
@@ -94,9 +118,36 @@ impl<'a> EventKey<'a> {
         {
             return true;
         }
-        let without_possessive = |name: &str| {
-            normalize_name(&name.to_lowercase().replace("’s ", " ").replace("'s ", " "))
-        };
-        without_possessive(self.establishment) == without_possessive(other.establishment)
+        self.without_possessive
+            .as_deref()
+            .unwrap_or(self.establishment.as_str())
+            == other
+                .without_possessive
+                .as_deref()
+                .unwrap_or(other.establishment.as_str())
     }
 }
+
+fn has_possessive(name: &str) -> bool {
+    name.contains('\'') || name.contains('’')
+}
+
+/// Same action type within ten days, or a different non-reopening type that day.
+#[must_use]
+pub(crate) fn same_event_scope(
+    candidate_type: ActionType,
+    candidate_date: Date,
+    row_type: ActionType,
+    row_date: Date,
+) -> bool {
+    if candidate_type == row_type {
+        return (candidate_date - row_date).get_days().abs() <= 10;
+    }
+    candidate_type != ActionType::Reopened
+        && row_type != ActionType::Reopened
+        && candidate_date == row_date
+}
+
+#[cfg(test)]
+#[path = "matching_test.rs"]
+mod tests;
