@@ -2,7 +2,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use strum::{Display, EnumIter, EnumString, IntoEnumIterator, VariantNames};
 
-/// strum's snake_case keeps the DB value, serde name and prompt name in sync.
+/// strum's `snake_case` keeps the DB value, serde name and prompt name in sync.
 #[derive(
     Debug,
     Clone,
@@ -92,6 +92,7 @@ pub enum CoveredCity {
 
 impl CoveredCity {
     /// Accepts locality qualifiers ("Mumbai Suburban") but not prefix lookalikes ("Mumbaiwadi").
+    #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         let value = raw.trim().to_lowercase();
         Self::iter()
@@ -104,7 +105,8 @@ impl CoveredCity {
             .max_by_key(|city| city.as_str().len())
     }
 
-    pub fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Mumbai => "Mumbai",
             Self::Pune => "Pune",

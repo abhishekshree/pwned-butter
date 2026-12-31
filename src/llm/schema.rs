@@ -5,12 +5,10 @@ use strum::{IntoEnumIterator, VariantNames};
 use crate::models::{ActionType, CoveredCity, LlmAction, OutletType};
 
 // Groq strict mode requires every property, even when its value can be null.
-fn object(properties: Value) -> Value {
+fn object(properties: &Value) -> Value {
     let required: Vec<_> = properties
         .as_object()
-        .expect("schema properties are objects")
-        .keys()
-        .collect();
+        .map_or_default(|map| map.keys().collect());
     json!({"type":"object", "properties":properties, "required":required, "additionalProperties":false})
 }
 
@@ -18,7 +16,7 @@ pub fn extraction() -> Value {
     let nullable = json!({"anyOf": [{"type": "string"}, {"type": "null"}]});
     let strings = json!({"type":"array","items":{"type":"string"}});
     let cities: Vec<_> = CoveredCity::iter().map(CoveredCity::as_str).collect();
-    let action = object(json!({
+    let action = object(&json!({
         "sourceIndex": {"type": "integer", "minimum": 0},
         "establishment": {"type":"string"},
         "area": nullable,
@@ -34,11 +32,11 @@ pub fn extraction() -> Value {
         "details": {"type":"string"},
         "platforms": strings
     }));
-    object(json!({"actions":{"type":"array","items":action}}))
+    object(&json!({"actions":{"type":"array","items":action}}))
 }
 
 pub fn triage() -> Value {
-    object(json!({"indices":{"type":"array","items":{"type":"integer","minimum":0}}}))
+    object(&json!({"indices":{"type":"array","items":{"type":"integer","minimum":0}}}))
 }
 
 #[derive(serde::Deserialize)]

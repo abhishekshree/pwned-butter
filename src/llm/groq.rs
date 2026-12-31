@@ -137,7 +137,7 @@ impl Model<'_> {
         let status = response.status();
         let headers = response.headers();
         if let Some(wait) = retry_delay(status, headers) {
-            self.ready = Instant::now() + wait.min(Duration::from_secs(86400));
+            self.ready = Instant::now() + wait.min(Duration::from_hours(24));
             bail!("Groq HTTP {status}, retry after {wait:?}");
         }
         if status == StatusCode::PAYLOAD_TOO_LARGE {

@@ -1,3 +1,6 @@
+#![allow(clippy::expect_used)]
+
+use std::collections::HashSet;
 use std::fmt::Write;
 
 use chrono::{Duration, Utc};
@@ -57,7 +60,7 @@ fn prioritises_explicit_enforcement_before_generic_news() {
         published: Some(now - Duration::hours(2)),
         snippet: None,
     };
-    let selected = select_for_enrichment(vec![generic, action], &Default::default(), 1);
+    let selected = select_for_enrichment(vec![generic, action], &HashSet::default(), 1);
     assert_eq!(selected[0].url, "https://example.test/action");
 }
 
@@ -149,7 +152,7 @@ fn processed_stories_do_not_consume_the_fetch_budget() {
         url: "https://example.test/new".into(),
         ..old.clone()
     };
-    let seen = [old.url.clone()].into_iter().collect();
+    let seen = std::iter::once(old.url.clone()).collect();
     let selected = select_for_enrichment(vec![old, fresh], &seen, 1);
     assert_eq!(
         selected.first().map(|item| item.url.as_str()),
@@ -159,12 +162,12 @@ fn processed_stories_do_not_consume_the_fetch_budget() {
 
 #[test]
 fn roundup_keeps_short_list_entries_and_table_rows() {
-    let html = r#"<nav><li>Unrelated</li></nav><article><p>Five licences suspended.</p>
+    let html = r"<nav><li>Unrelated</li></nav><article><p>Five licences suspended.</p>
         <ul><li>Bay Leaf, Juhu</li></ul><table><tr><td>Ameya Hotel</td><td>Bandra East</td></tr></table>
-        </article>"#;
+        </article>";
     assert_eq!(
         extract_snippet(html).as_deref(),
-        Some(r#"Five licences suspended. Bay Leaf, Juhu Ameya Hotel Bandra East"#)
+        Some(r"Five licences suspended. Bay Leaf, Juhu Ameya Hotel Bandra East")
     );
 }
 
@@ -198,8 +201,8 @@ fn failed_downloads_are_distinct_from_an_already_seen_feed() {
         snippet: None,
     };
     let failed = || vec![(item.clone(), Err(anyhow::anyhow!("blocked")))];
-    assert!(super::collect_articles(failed(), &Default::default()).is_err());
-    let seen = [item.url.clone()].into_iter().collect();
+    assert!(super::collect_articles(failed(), &HashSet::default()).is_err());
+    let seen = std::iter::once(item.url.clone()).collect();
     assert!(
         super::collect_articles(failed(), &seen)
             .expect("already seen")

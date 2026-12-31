@@ -5,10 +5,12 @@ use std::fmt;
 pub struct SecretString(String);
 
 impl SecretString {
-    pub fn new(value: String) -> Self {
+    #[must_use]
+    pub const fn new(value: String) -> Self {
         Self(value)
     }
 
+    #[must_use]
     pub fn expose(&self) -> &str {
         &self.0
     }

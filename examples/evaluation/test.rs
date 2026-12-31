@@ -1,3 +1,5 @@
+#![allow(clippy::expect_used)]
+
 use super::{Corpus, Prediction, Predictions, evaluate};
 
 fn corpus() -> Corpus {

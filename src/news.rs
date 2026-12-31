@@ -150,10 +150,15 @@ fn select_for_enrichment(
 fn extract_snippet(document: &str) -> Option<String> {
     // The RSS headline travels separately. Spend the text budget on evidence.
     static BODY: LazyLock<Selector> = LazyLock::new(|| {
-        Selector::parse(
+        #[expect(
+            clippy::expect_used,
+            reason = "static selector literal is always valid"
+        )]
+        let selector = Selector::parse(
             "p, article li, article tr, [itemprop=articleBody] li, [itemprop=articleBody] tr",
         )
-        .expect("static news body selector")
+        .expect("static news body selector");
+        selector
     });
     let html = Html::parse_document(document);
     let mut body = String::new();

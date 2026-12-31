@@ -5,6 +5,9 @@ edition = "2024"
 rust-version = "1.100"
 description = "A Rust ETL that tracks Maharashtra FDA food-safety actions and stores them in Neon for a Next.js dashboard."
 license = "MIT"
+repository = "https://github.com/abhishekshree/pwned-butter"
+keywords = ["fda", "mumbai", "scraper", "etl"]
+categories = ["command-line-utilities", "data-processing"]
 
 [lib]
 name = "fda_mumbai_tracker"
@@ -37,12 +40,31 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt", "json", "time"] }
 toml = "1.2.1"
 
-[lints.rust]
-unused_qualifications = "warn"
-
 [profile.release]
 opt-level = 3
 lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+cargo = { level = "warn", priority = -1 }
+# Transitive duplicate versions are controlled by upstream crates.
+multiple_crate_versions = "allow"
+# Its suggestion rewrites `assert!(x.is_empty())` as `assert_eq!(x, [] as [T; 0])`.
+assert_is_empty = "allow"
+missing_errors_doc = "allow"
+future_not_send = "allow"
+
+# Common high-signal restriction lints (skip `restriction = "deny"` as a blanket group)
+unwrap_used = "deny"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+dbg_macro = "warn"

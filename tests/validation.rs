@@ -1,3 +1,5 @@
+#![allow(clippy::expect_used)]
+
 use chrono::{TimeZone, Utc};
 
 use fda_mumbai_tracker::models::{ActionType, LlmAction};
@@ -26,12 +28,10 @@ fn action() -> LlmAction {
     }
 }
 
-fn published() -> Option<chrono::DateTime<Utc>> {
-    Some(
-        Utc.with_ymd_and_hms(2026, 11, 18, 9, 0, 0)
-            .single()
-            .expect("valid test date"),
-    )
+fn published() -> chrono::DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 11, 18, 9, 0, 0)
+        .single()
+        .expect("valid test date")
 }
 
 #[test]
@@ -39,7 +39,7 @@ fn candidate_keeps_its_source_provenance() {
     let mut action = action();
     action.brand = Some("Domino's".into());
     action.outlet_type = Some("restaurant".into());
-    let source = article(published());
+    let source = article(Some(published()));
     let candidate = Candidate::try_new(action, &source)
         .expect("complete")
         .expect("valid");
@@ -60,7 +60,10 @@ fn rejects_out_of_scope_city() {
     let mut action = action();
     action.city = Some("Nashik".into());
     assert!(
-        matches!(Candidate::try_new(action, &article(published())), Ok(None)),
+        matches!(
+            Candidate::try_new(action, &article(Some(published()))),
+            Ok(None)
+        ),
         "uncovered city is rejected at the boundary"
     );
 }
@@ -79,7 +82,7 @@ fn rejects_missing_action_date() {
 fn unknown_outlet_code_becomes_none() {
     let mut action = action();
     action.outlet_type = Some("pavement stand".into());
-    let candidate = Candidate::try_new(action, &article(published()))
+    let candidate = Candidate::try_new(action, &article(Some(published())))
         .expect("complete")
         .expect("valid candidate");
     assert_eq!(
@@ -100,7 +103,7 @@ fn compliance_score_keeps_only_0_to_100() {
     for (name, score, expected) in cases {
         let mut action = action();
         action.compliance_score = score;
-        let candidate = Candidate::try_new(action, &article(published()))
+        let candidate = Candidate::try_new(action, &article(Some(published())))
             .expect("complete")
             .expect("valid candidate");
         assert_eq!(candidate.compliance_score, expected, "{name}: {score:?}");
@@ -113,7 +116,7 @@ fn publication_cannot_date_an_undated_shutdown() {
         let mut record = action();
         record.action_date = date.map(str::to_owned);
         assert!(
-            Candidate::try_new(record, &article(published())).is_err(),
+            Candidate::try_new(record, &article(Some(published()))).is_err(),
             "a missing, malformed or later date {date:?} cannot establish a past order"
         );
     }

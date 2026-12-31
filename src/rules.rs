@@ -29,6 +29,7 @@ pub struct News {
     pub licence_actions: Keywords,
 }
 
+#[expect(clippy::expect_used, reason = "bundled rules.toml is valid")]
 pub static RULES: LazyLock<Rules> =
     LazyLock::new(|| toml::from_str(TEXT).expect("bundled rules.toml is valid"));
 

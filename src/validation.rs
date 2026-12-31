@@ -4,9 +4,9 @@ use chrono::NaiveDate;
 use crate::models::{Article, Candidate, CoveredCity, LlmAction, OutletType};
 use crate::rules::RULES;
 
-fn skip(article: &Article, reason: &str) -> AnyResult<Option<Candidate>> {
+fn skip(article: &Article, reason: &str) -> Option<Candidate> {
     tracing::info!(url = %article.url, reason, "skipping unrelated record");
-    Ok(None)
+    None
 }
 
 impl Candidate {
@@ -16,7 +16,7 @@ impl Candidate {
             bounded_field(Some(&action.establishment), 200).context("no establishment named")?;
         let city = bounded_field(action.city.as_deref(), 120).context("no city named")?;
         let Some(city) = CoveredCity::parse(&city) else {
-            return skip(article, "outside covered cities");
+            return Ok(skip(article, "outside covered cities"));
         };
         let action_date = action
             .action_date
@@ -41,13 +41,16 @@ impl Candidate {
             details.as_deref().unwrap_or_default().to_lowercase()
         );
         if config.no_action_yet.is_match(&text) {
-            return skip(article, "no concrete action yet");
+            return Ok(skip(article, "no concrete action yet"));
         }
         if config.product_words.is_match(&name) {
-            return skip(article, "establishment is a product, not an outlet");
+            return Ok(skip(article, "establishment is a product, not an outlet"));
         }
         if config.regulator_words.is_match(&name) {
-            return skip(article, "establishment is the regulator, not an outlet");
+            return Ok(skip(
+                article,
+                "establishment is the regulator, not an outlet",
+            ));
         }
         if establishment.split_whitespace().count() > config.max_establishment_words {
             bail!("establishment reads like a headline fragment");

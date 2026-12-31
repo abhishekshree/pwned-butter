@@ -1,4 +1,5 @@
 //! Tests that exercise only the crate's public surface.
+#![allow(clippy::expect_used)]
 
 use std::fs::{self, File};
 

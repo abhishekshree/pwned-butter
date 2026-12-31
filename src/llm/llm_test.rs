@@ -1,4 +1,6 @@
-use std::ptr::eq;
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::ptr::{eq, from_ref};
 
 use anyhow::Result as AnyResult;
 use serde_json::{Value, json};
@@ -10,6 +12,10 @@ use crate::report::RunMetrics;
 struct Replay<'a>(std::slice::Iter<'a, Option<&'a str>>);
 
 impl super::CompletionClient for Replay<'_> {
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "Replay implements the async CompletionClient trait without awaiting"
+    )]
     async fn run<T>(
         &mut self,
         _: super::Stage,
@@ -196,13 +202,13 @@ fn attaches_source_articles_and_rejects_out_of_range() {
         "unknown sources must fail the batch"
     );
     assert!(
-        eq(result[0].0, &second),
+        eq(result[0].0, from_ref(&second)),
         "chunk-local index 1 resolves to the second article"
     );
     assert_eq!(result[0].1.establishment, "B");
     assert_eq!(result[0].1.source_index, 1, "wire index is left untouched");
     assert!(
-        eq(result[1].0, &first),
+        eq(result[1].0, from_ref(&first)),
         "chunk-local index 0 resolves to the first article"
     );
     assert_eq!(result[1].1.establishment, "A");

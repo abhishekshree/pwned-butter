@@ -51,7 +51,12 @@ impl Counts {
 }
 
 fn ratio(numerator: usize, denominator: usize) -> Option<f64> {
-    (denominator > 0).then_some(numerator as f64 / denominator as f64)
+    if denominator == 0 {
+        return None;
+    }
+    let numerator = f64::from(u32::try_from(numerator).ok()?);
+    let denominator = f64::from(u32::try_from(denominator).ok()?);
+    Some(numerator / denominator)
 }
 
 fn main() -> AnyResult<()> {

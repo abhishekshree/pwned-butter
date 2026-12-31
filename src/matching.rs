@@ -58,18 +58,21 @@ pub struct EventKey<'a> {
 }
 
 impl<'a> EventKey<'a> {
-    pub fn new(establishment: &'a str, city: Option<CoveredCity>) -> Self {
+    #[must_use]
+    pub const fn new(establishment: &'a str, city: Option<CoveredCity>) -> Self {
         Self {
             establishment,
             city,
         }
     }
 
+    #[must_use]
     pub fn from_candidate(c: &'a Candidate) -> Self {
         Self::new(&c.establishment, Some(c.city))
     }
 
     /// Exact name or an appended locality.
+    #[must_use]
     pub fn matches(&self, other: &Self) -> bool {
         // A chain's outlets in different known cities are different events.
         // Comparing the enum keeps "Mumbai" and "Mumbai Suburban" equal.

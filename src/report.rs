@@ -19,7 +19,8 @@ pub struct RunMetrics {
 }
 
 impl RunMetrics {
-    pub fn total_calls(&self) -> usize {
+    #[must_use]
+    pub const fn total_calls(&self) -> usize {
         self.triage_calls + self.extraction_calls
     }
 }
@@ -37,11 +38,13 @@ pub struct RunReport {
 }
 
 impl RunReport {
-    pub fn degraded(&self) -> bool {
+    #[must_use]
+    pub const fn degraded(&self) -> bool {
         self.metrics.triage_failures + self.metrics.extraction_failures > 0
     }
 
     /// One representation of a run's metrics for the `fetch_runs.details` column.
+    #[must_use]
     pub fn to_details(&self) -> Value {
         let mut details = json!(self.metrics);
         details["processed_urls"] = json!(self.processed_urls);

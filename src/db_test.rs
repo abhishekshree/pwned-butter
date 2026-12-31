@@ -1,3 +1,5 @@
+#![allow(clippy::expect_used)]
+
 use chrono::NaiveDate;
 
 use super::same_event_scope;
