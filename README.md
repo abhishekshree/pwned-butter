@@ -2,7 +2,7 @@
 
 Track Maharashtra FDA food safety actions and reopenings from news reports. Each record links to its source. Coverage is incomplete, and a past suspension says little about whether a venue is open today.
 
-[GitHub Actions](.github/workflows/scrape.yml) runs the [Rust scraper](src/main.rs) daily at 06:17 UTC. It ranks up to 100 Bing News stories, checks redirects, and asks Groq to identify and extract dated actions. Rust validates the results and skips duplicates before writing to Postgres.
+[GitHub Actions](.github/workflows/scrape.yml) schedules the [Rust scraper](src/main.rs) for 9:15 pm IST daily (15:45 UTC). It ranks up to 100 Bing News stories, checks redirects, and asks Groq to identify and extract dated actions. Rust validates the results and skips duplicates before writing to Postgres.
 
 ## Run locally
 

@@ -2,7 +2,8 @@ name: Daily scrape
 
 on:
   schedule:
-    - cron: "17 6 * * *"
+    - cron: "15 21 * * *"
+      timezone: "Asia/Kolkata"
   workflow_dispatch:
 
 permissions:
