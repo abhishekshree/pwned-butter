@@ -1,11 +1,10 @@
 use std::fs::{self, File};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result as AnyResult};
 use jiff::{SignedDuration, Timestamp};
 use reqwest::Client;
-use serde::Serialize;
 use serde_json::json;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
@@ -68,13 +67,17 @@ async fn main() -> AnyResult<()> {
         let (items, already_seen) =
             tokio::try_join!(news::fetch_items(&http), db::seen_urls(&pool, seen))?;
         let feed = started.elapsed().as_secs_f64();
-        let items = save_artifact(dir, "items.json", items).await?;
+        if let Some(dir) = dir {
+            artifacts::write_snapshot(&dir.join("items.json"), &items).await?;
+        }
 
         let started = Instant::now();
         let articles_seen = items.len();
         let articles = news::enrich(&http, items, already_seen).await?;
         let enrichment = started.elapsed().as_secs_f64();
-        let articles = save_artifact(dir, "articles.json", articles).await?;
+        if let Some(dir) = dir {
+            artifacts::write_snapshot(&dir.join("articles.json"), &articles).await?;
+        }
 
         let started = Instant::now();
         let mut report = groq.process(&articles).await;
@@ -86,9 +89,9 @@ async fn main() -> AnyResult<()> {
 
         report.articles_seen = articles_seen;
         report.actions_skipped = report.candidates.len() - report.actions_upserted;
-        if dir.is_none() {
+        let Some(dir) = dir else {
             return Ok(report);
-        }
+        };
         let mut run = json!(report);
         run["degraded"] = json!(report.degraded());
         run["model"] = json!(llm.model);
@@ -96,7 +99,7 @@ async fn main() -> AnyResult<()> {
             "feed_fetch": feed, "article_enrichment": enrichment,
             "llm": inference, "database_upsert": writes
         });
-        save_artifact(dir, "run.json", run).await?;
+        artifacts::write_snapshot(&dir.join("run.json"), &run).await?;
         Ok(report)
     }
     .await;
@@ -122,20 +125,4 @@ async fn main() -> AnyResult<()> {
         "scrape complete"
     );
     Ok(())
-}
-
-async fn save_artifact<T>(dir: Option<&Path>, name: &'static str, value: T) -> AnyResult<T>
-where
-    T: Serialize + Send + 'static,
-{
-    let Some(dir) = dir else {
-        return Ok(value);
-    };
-    let dir = dir.to_owned();
-    tokio::task::spawn_blocking(move || -> AnyResult<T> {
-        artifacts::write_json(&dir, name, &value)?;
-        Ok(value)
-    })
-    .await
-    .context("write artifact task")?
 }
