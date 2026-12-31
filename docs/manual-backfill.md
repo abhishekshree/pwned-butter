@@ -17,7 +17,7 @@ Zero inserts can mean a quiet day. Check triage and extraction failures, rejecte
 - Use the scope and fields in [the extraction prompt](../src/prompts/system.txt). Check each date against the article. Skip uncertain dates and distinguish permission to reopen from actual reopening.
 - Record each named outlet with a confirmed action. Leave violations empty if the report gives only group findings.
 - Compare with existing rows for the same city and nearby dates, including spelling variants. Check the branch and search for older coverage of the same order. SQL constraints cannot resolve aliases.
-- Use the codes in [models.rs](../src/models.rs) and the checks in [types.rs](../src/domain/types.rs). Keep the original source URL and publication timestamp.
+- Use the codes in [models.rs](../src/models.rs) and the checks in [validation.rs](../src/validation.rs). Keep the original source URL and publication timestamp.
 
 ## Preview the transaction
 

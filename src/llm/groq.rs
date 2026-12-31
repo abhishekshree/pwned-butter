@@ -1,21 +1,21 @@
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result as AnyResult, bail};
 use reqwest::{Client, StatusCode, header::HeaderMap};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep};
 use tracing::{info, warn};
 
-use super::{SYSTEM_PROMPT, schema, triage::TRIAGE_PROMPT};
+use super::{extract::CompletionClient, schema};
 use crate::config::Llm;
 use crate::report::RunMetrics;
 
 const ENDPOINT: &str = "https://api.groq.com/openai/v1/chat/completions";
 const MAX_WAIT: Duration = Duration::from_secs(60);
 
-#[derive(Clone, Copy)]
-pub(super) enum Stage {
+#[derive(Debug, Clone, Copy)]
+pub enum Stage {
     Triage,
     Extraction,
 }
@@ -23,8 +23,18 @@ pub(super) enum Stage {
 impl Stage {
     fn request(self, input: &str) -> Value {
         let (name, prompt, schema, limit) = match self {
-            Self::Triage => ("triage", TRIAGE_PROMPT, schema::triage(), 256),
-            Self::Extraction => ("extraction", SYSTEM_PROMPT, schema::extraction(), 960),
+            Self::Triage => (
+                "triage",
+                include_str!("../prompts/triage.txt"),
+                schema::triage(),
+                256,
+            ),
+            Self::Extraction => (
+                "extraction",
+                include_str!("../prompts/system.txt"),
+                schema::extraction(),
+                960,
+            ),
         };
         json!({
             "messages":[{"role":"system","content":prompt},{"role":"user","content":input}],
@@ -78,11 +88,7 @@ struct Message {
     content: Option<String>,
 }
 
-#[derive(Debug, thiserror::Error)]
-#[error("request or response exceeded model limits")]
-pub(super) struct TooLarge;
-
-fn content(response: Completion, metrics: &mut RunMetrics) -> Result<String> {
+fn content(response: Completion, metrics: &mut RunMetrics) -> AnyResult<Option<String>> {
     metrics.input_tokens += response.usage.prompt_tokens;
     metrics.output_tokens += response.usage.completion_tokens;
     let choice = response
@@ -95,8 +101,9 @@ fn content(response: Completion, metrics: &mut RunMetrics) -> Result<String> {
             .message
             .content
             .filter(|s| !s.trim().is_empty())
-            .context("empty completion"),
-        "length" => Err(TooLarge.into()),
+            .context("empty completion")
+            .map(Some),
+        "length" => Ok(None),
         reason => bail!("unexpected finish reason {reason}"),
     }
 }
@@ -113,7 +120,12 @@ struct Model<'a> {
 }
 
 impl Model<'_> {
-    async fn send(&mut self, client: &Client, key: &str, body: &Value) -> Result<Completion> {
+    async fn send(
+        &mut self,
+        client: &Client,
+        key: &str,
+        body: &Value,
+    ) -> AnyResult<Option<Completion>> {
         let response = client
             .post(ENDPOINT)
             .bearer_auth(key)
@@ -129,7 +141,7 @@ impl Model<'_> {
             bail!("Groq HTTP {status}, retry after {wait:?}");
         }
         if status == StatusCode::PAYLOAD_TOO_LARGE {
-            return Err(TooLarge.into());
+            return Ok(None);
         }
         if !status.is_success() {
             bail!("Groq HTTP {status}");
@@ -142,9 +154,14 @@ impl Model<'_> {
             .json::<Completion>()
             .await
             .context("decode Groq response")?;
-        info!(model=self.name,input_tokens=result.usage.prompt_tokens,output_tokens=result.usage.completion_tokens,
-            finish_reason=?result.choices.first().map(|choice|choice.finish_reason.as_str()),"Groq response");
-        Ok(result)
+        info!(
+            model = self.name,
+            input_tokens = result.usage.prompt_tokens,
+            output_tokens = result.usage.completion_tokens,
+            finish_reason = ?result.choices.first().map(|choice| &choice.finish_reason),
+            "Groq response"
+        );
+        Ok(Some(result))
     }
 
     fn delay(&self, tokens: u64, now: Instant) -> Duration {
@@ -169,14 +186,14 @@ fn retry_delay(status: StatusCode, headers: &HeaderMap) -> Option<Duration> {
     ))
 }
 
-pub(super) struct Groq<'a> {
+pub struct Groq<'a> {
     client: Client,
     key: &'a str,
     models: Vec<Model<'a>>,
 }
 
 impl<'a> Groq<'a> {
-    pub(super) fn new(llm: &'a Llm) -> Result<Self> {
+    pub fn new(llm: &'a Llm) -> AnyResult<Self> {
         let client = Client::builder()
             .timeout(Duration::from_secs(45))
             .build()
@@ -197,17 +214,19 @@ impl<'a> Groq<'a> {
             models,
         })
     }
+}
 
-    pub(super) async fn run<T>(
+impl CompletionClient for Groq<'_> {
+    async fn run<T>(
         &mut self,
         stage: Stage,
         input: &str,
         metrics: &mut RunMetrics,
-        parse: impl Fn(&str) -> Result<T>,
-    ) -> Result<T> {
+        parse: impl Fn(&str) -> AnyResult<T>,
+    ) -> AnyResult<Option<T>> {
         let request = stage.request(input);
         // Approximate English input, including prompt and schema, plus output headroom.
-        let input_tokens = (request.to_string().len() as u64).div_ceil(3);
+        let input_tokens = u64::try_from(request.to_string().len())?.div_ceil(3);
         let mut pending: Vec<_> = self
             .models
             .iter_mut()
@@ -246,32 +265,38 @@ impl<'a> Groq<'a> {
                 metrics.fallbacks += 1;
             }
 
-            match model.send(&self.client, self.key, &body).await {
-                Ok(response) => {
-                    let text = content(response, metrics);
-                    let parsed = text.and_then(|text| {
-                        tracing::debug!(target:"artifact",model=model.name,input,output=%text,"llm_call");
-                        parse(&text)
-                    });
-                    match parsed {
-                        Ok(value) => return Ok(value),
-                        Err(error) => {
-                            oversized |= error.is::<TooLarge>();
-                            warn!(model=model.name,%error,"invalid Groq completion");
-                        }
-                    }
-                }
+            let result = match model.send(&self.client, self.key, &body).await {
+                Ok(Some(response)) => content(response, metrics),
+                Ok(None) => Ok(None),
                 Err(error) => {
-                    warn!(model=model.name,%error,"Groq call failed");
-                    oversized |= error.is::<TooLarge>();
+                    warn!(model = model.name, %error, "Groq call failed");
                     if !retry && model.ready > now + delay {
                         pending.push((index, model, true, body, tokens));
                     }
+                    continue;
                 }
+            };
+            match result {
+                Ok(Some(text)) => {
+                    tracing::debug!(target:"artifact",model=model.name,input,output=%text,"llm_call");
+                    match parse(&text) {
+                        Ok(value) => return Ok(Some(value)),
+                        Err(error) => warn!(model = model.name, %error, "invalid Groq completion"),
+                    }
+                }
+                Ok(None) => {
+                    oversized = true;
+                    warn!(
+                        model = model.name,
+                        ?stage,
+                        "Groq input or output limit reached"
+                    );
+                }
+                Err(error) => warn!(model = model.name, %error, "invalid Groq completion"),
             }
         }
         if oversized {
-            return Err(TooLarge.into());
+            return Ok(None);
         }
         bail!("no Groq model completed the batch")
     }

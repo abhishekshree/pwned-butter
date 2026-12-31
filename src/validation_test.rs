@@ -1,5 +1,4 @@
 use super::*;
-use crate::error::Rejection;
 use crate::models::{ActionType, LlmAction};
 
 const FULL: &str = "licence suspended over cockroach infestation found during inspection";
@@ -14,7 +13,7 @@ fn article() -> Article {
     }
 }
 
-fn candidate(est: &str, details: Option<&str>) -> Result<Candidate, Rejection> {
+fn candidate(est: &str, details: Option<&str>) -> AnyResult<Option<Candidate>> {
     let action = LlmAction {
         establishment: est.into(),
         city: Some("Mumbai".into()),
@@ -27,92 +26,53 @@ fn candidate(est: &str, details: Option<&str>) -> Result<Candidate, Rejection> {
 
 #[test]
 fn gates_junk_shapes() {
-    let cases = [
-        ("complete record", "Domino's Vile Parle", Some(FULL), Ok(())),
+    for (name, details) in [
+        ("Domino's Vile Parle", FULL),
+        ("IIT Bombay Hostel Canteen (Hostels 12, 13 & 14)", FULL),
+        ("Domino's Vile Parle", "12345678901234567890"),
+    ] {
+        assert!(
+            matches!(candidate(name, Some(details)), Ok(Some(_))),
+            "{name}"
+        );
+    }
+    for (name, details) in [
+        ("'Popularity was never my goal'", Some(FULL)),
         (
-            "long genuine name",
-            "IIT Bombay Hostel Canteen (Hostels 12, 13 & 14)",
-            Some(FULL),
-            Ok(()),
-        ),
-        (
-            "details at floor",
-            "Domino's Vile Parle",
-            Some("12345678901234567890"),
-            Ok(()),
-        ),
-        (
-            "quote-led name",
-            "'Popularity was never my goal'",
-            Some(FULL),
-            Err(Rejection::QuoteLedEstablishment),
-        ),
-        (
-            "product name",
-            "Popular Re 1 Ayurvedic Digestive Tablet Fails Maharashtra FDA Quality Test",
-            Some(FULL),
-            Err(Rejection::ProductNotOutlet),
-        ),
-        (
-            "regulator name",
-            "Maharashtra FDA rolls out year",
-            Some(FULL),
-            Err(Rejection::RegulatorNotOutlet),
-        ),
-        (
-            "awaiting response",
-            "FDA awaiting response from restaurants at Mumbai Cricket Association premises",
-            Some(FULL),
-            Err(Rejection::PendingAction),
-        ),
-        (
-            "awaits replies",
-            "FDA awaits replies from restaurants at MCA premises",
-            Some(FULL),
-            Err(Rejection::PendingAction),
-        ),
-        (
-            "awaits replies long",
-            "Maharashtra FDA awaits replies from five MCA restaurants over licensing violations",
-            Some(FULL),
-            Err(Rejection::PendingAction),
-        ),
-        (
-            "headline fragment",
             "Popular Re 1 Digestive Item Fails Maharashtra Quality Test Today Here",
             Some(FULL),
-            Err(Rejection::HeadlineFragment),
+        ),
+        ("Domino's Vile Parle", None),
+        ("Domino's Vile Parle", Some("1234567890123456789")),
+        ("   ", Some(FULL)),
+    ] {
+        assert!(candidate(name, details).is_err(), "should retry {name}");
+    }
+    for (name, details) in [
+        (
+            "Popular Re 1 Ayurvedic Digestive Tablet Fails Maharashtra FDA Quality Test",
+            FULL,
+        ),
+        ("Maharashtra FDA rolls out year", FULL),
+        (
+            "FDA awaiting response from restaurants at Mumbai Cricket Association premises",
+            FULL,
+        ),
+        ("FDA awaits replies from restaurants at MCA premises", FULL),
+        (
+            "Maharashtra FDA awaits replies from five MCA restaurants over licensing violations",
+            FULL,
         ),
         (
-            "no details",
-            "Domino's Vile Parle",
-            None,
-            Err(Rejection::NoSubstantiveDetails),
-        ),
-        (
-            "short details",
-            "Domino's Vile Parle",
-            Some("1234567890123456789"),
-            Err(Rejection::NoSubstantiveDetails),
-        ),
-        (
-            "seeks explanation",
             "MCA BKC Club",
-            Some("FDA has issued a notice and seeks explanation from the club within seven days"),
-            Err(Rejection::PendingAction),
+            "FDA has issued a notice and seeks explanation from the club within seven days",
         ),
-        (
-            "blank name",
-            "   ",
-            Some(FULL),
-            Err(Rejection::NoEstablishment),
-        ),
-    ];
-    for (name, est, details, expected) in cases {
-        assert_eq!(
-            candidate(est, details).map(|_| ()),
-            expected,
-            "{name}: {est}"
+        ("DIGESTIVE TABLETS", FULL),
+        ("Maharashtra (FDA)", FULL),
+    ] {
+        assert!(
+            matches!(candidate(name, Some(details)), Ok(None)),
+            "should skip {name}"
         );
     }
 }
@@ -129,7 +89,10 @@ fn keeps_inspection_without_violations_when_detailed() {
         ),
         ..Default::default()
     };
-    assert!(Candidate::try_new(action, &article()).is_ok());
+    assert!(matches!(
+        Candidate::try_new(action, &article()),
+        Ok(Some(_))
+    ));
 }
 
 #[test]
@@ -166,7 +129,9 @@ fn candidate_normalizes_and_bounds_llm_fields() {
         ..Default::default()
     };
 
-    let candidate = Candidate::try_new(action, &article()).expect("valid normalized candidate");
+    let candidate = Candidate::try_new(action, &article())
+        .expect("complete")
+        .expect("valid normalized candidate");
 
     assert_eq!(candidate.establishment, "X".repeat(200));
     assert_eq!(candidate.area.as_deref(), Some("A".repeat(120).as_str()));

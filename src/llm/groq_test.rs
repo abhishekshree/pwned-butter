@@ -61,12 +61,17 @@ fn incomplete_content_counts_usage_but_never_passes_as_empty_success() {
         ("content_filter", "{}"),
         ("stop", "{}"),
     ] {
-        let response=serde_json::from_value(json!({"choices":[{"finish_reason":reason,"message":{"content":text}}],"usage":{"prompt_tokens":120,"completion_tokens":30}})).unwrap();
+        let response = serde_json::from_value(json!({
+            "choices":[{"finish_reason":reason,"message":{"content":text}}],
+            "usage":{"prompt_tokens":120,"completion_tokens":30}
+        }))
+        .unwrap();
         let result = content(response, &mut metrics);
-        assert_eq!(result.is_ok(), reason == "stop" && text == "{}");
-        if reason == "length" {
-            assert!(result.unwrap_err().is::<TooLarge>());
-        }
+        assert_eq!(
+            matches!(result, Ok(Some(_))),
+            reason == "stop" && text == "{}"
+        );
+        assert_eq!(matches!(result, Ok(None)), reason == "length");
     }
     assert_eq!((metrics.input_tokens, metrics.output_tokens), (480, 120));
 }

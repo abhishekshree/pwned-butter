@@ -1,8 +1,7 @@
 use chrono::{TimeZone, Utc};
 
-use crate::domain::{Article, Candidate, CoveredCity};
-use crate::error::Rejection;
-use crate::models::{ActionType, LlmAction};
+use fda_mumbai_tracker::models::{ActionType, LlmAction};
+use fda_mumbai_tracker::models::{Article, Candidate, CoveredCity};
 
 fn article(published: Option<chrono::DateTime<Utc>>) -> Article {
     Article {
@@ -41,7 +40,9 @@ fn candidate_keeps_its_source_provenance() {
     action.brand = Some("Domino's".into());
     action.outlet_type = Some("restaurant".into());
     let source = article(published());
-    let candidate = Candidate::try_new(action, &source).expect("valid");
+    let candidate = Candidate::try_new(action, &source)
+        .expect("complete")
+        .expect("valid");
 
     assert_eq!(candidate.source_url, "https://a.test/1");
     assert_eq!(candidate.source_publisher.as_deref(), Some("Test Press"));
@@ -58,9 +59,8 @@ fn candidate_keeps_its_source_provenance() {
 fn rejects_out_of_scope_city() {
     let mut action = action();
     action.city = Some("Nashik".into());
-    assert_eq!(
-        Candidate::try_new(action, &article(published())).err(),
-        Some(Rejection::OutOfScopeCity),
+    assert!(
+        matches!(Candidate::try_new(action, &article(published())), Ok(None)),
         "uncovered city is rejected at the boundary"
     );
 }
@@ -69,9 +69,8 @@ fn rejects_out_of_scope_city() {
 fn rejects_missing_action_date() {
     let mut action = action();
     action.action_date = None;
-    assert_eq!(
-        Candidate::try_new(action, &article(None)).err(),
-        Some(Rejection::NoActionDate),
+    assert!(
+        Candidate::try_new(action, &article(None)).is_err(),
         "no reported or published date means no fabricated date"
     );
 }
@@ -80,7 +79,9 @@ fn rejects_missing_action_date() {
 fn unknown_outlet_code_becomes_none() {
     let mut action = action();
     action.outlet_type = Some("pavement stand".into());
-    let candidate = Candidate::try_new(action, &article(published())).expect("valid candidate");
+    let candidate = Candidate::try_new(action, &article(published()))
+        .expect("complete")
+        .expect("valid candidate");
     assert_eq!(
         candidate.outlet_type, None,
         "unknown codes are not an error sink"
@@ -99,7 +100,9 @@ fn compliance_score_keeps_only_0_to_100() {
     for (name, score, expected) in cases {
         let mut action = action();
         action.compliance_score = score;
-        let candidate = Candidate::try_new(action, &article(published())).expect("valid candidate");
+        let candidate = Candidate::try_new(action, &article(published()))
+            .expect("complete")
+            .expect("valid candidate");
         assert_eq!(candidate.compliance_score, expected, "{name}: {score:?}");
     }
 }
@@ -109,9 +112,8 @@ fn publication_cannot_date_an_undated_shutdown() {
     for date in [None, Some("not a date"), Some("2026-12-24")] {
         let mut record = action();
         record.action_date = date.map(str::to_owned);
-        assert_eq!(
-            Candidate::try_new(record, &article(published())).err(),
-            Some(Rejection::NoActionDate),
+        assert!(
+            Candidate::try_new(record, &article(published())).is_err(),
             "a missing, malformed or later date {date:?} cannot establish a past order"
         );
     }
@@ -123,6 +125,8 @@ fn late_utc_publication_allows_the_next_indian_calendar_day() {
     record.action_date = Some("2026-12-23".into());
     record.action_type = ActionType::Reopened;
     let published = Utc.with_ymd_and_hms(2026, 12, 22, 19, 0, 0).single();
-    let result = Candidate::try_new(record, &article(published)).expect("already Dec 23 in India");
+    let result = Candidate::try_new(record, &article(published))
+        .expect("complete")
+        .expect("already Dec 23 in India");
     assert_eq!(result.action_type, ActionType::Reopened);
 }

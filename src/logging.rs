@@ -1,53 +1,31 @@
-/// The single startup boundary for binaries.
+use std::fs::{self, File};
+use std::path::PathBuf;
+
+use tracing_subscriber::EnvFilter;
+use tracing_subscriber::fmt::{self, format::FmtSpan};
+use tracing_subscriber::layer::{Layer, SubscriberExt};
+
 pub fn init() {
     dotenvy::dotenv().ok();
-    init_logging();
-}
-
-fn init_logging() {
-    use std::fs::OpenOptions;
-    use std::io::stderr;
-
-    use tracing_subscriber::EnvFilter;
-    use tracing_subscriber::fmt;
-    use tracing_subscriber::fmt::format::FmtSpan;
-    use tracing_subscriber::prelude::*;
-
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    let stderr_layer = fmt::layer()
-        .with_writer(stderr)
+    let stderr = fmt::layer()
+        .with_writer(std::io::stderr)
         .with_span_events(FmtSpan::CLOSE)
         .with_target(false)
         .with_filter(filter);
-    let registry = tracing_subscriber::registry().with(stderr_layer);
-
-    let Some(dir) = std::env::var_os("ARTIFACT_DIR") else {
-        let _ = tracing::subscriber::set_global_default(registry);
-        return;
-    };
-    let dir = std::path::PathBuf::from(dir);
-    if let Err(error) = std::fs::create_dir_all(&dir) {
-        eprintln!("cannot create artifact dir {}: {error}", dir.display());
-        let _ = tracing::subscriber::set_global_default(registry);
-        return;
-    }
-    let path = dir.join("llm.jsonl");
-    match OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .open(&path)
-    {
-        Ok(file) => {
-            let json_layer = fmt::layer()
+    let artifacts = std::env::var_os("ARTIFACT_DIR").and_then(|dir| {
+        let dir = PathBuf::from(dir);
+        let file = fs::create_dir_all(&dir)
+            .and_then(|()| File::create(dir.join("llm.jsonl")))
+            .inspect_err(|error| eprintln!("cannot log artifacts in {}: {error}", dir.display()))
+            .ok()?;
+        Some(
+            fmt::layer()
                 .json()
                 .with_writer(file)
-                .with_filter(EnvFilter::new("artifact=debug"));
-            let _ = tracing::subscriber::set_global_default(registry.with(json_layer));
-        }
-        Err(error) => {
-            eprintln!("cannot open artifact log {}: {error}", path.display());
-            let _ = tracing::subscriber::set_global_default(registry);
-        }
-    }
+                .with_filter(EnvFilter::new("artifact=debug")),
+        )
+    });
+    let subscriber = tracing_subscriber::registry().with(stderr).with(artifacts);
+    let _ = tracing::subscriber::set_global_default(subscriber);
 }

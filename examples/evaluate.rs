@@ -4,9 +4,9 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
-use fda_mumbai_tracker::domain::{Article, Candidate, EventKey};
-use fda_mumbai_tracker::models::LlmAction;
+use anyhow::{Context, Result as AnyResult, bail};
+use fda_mumbai_tracker::matching::EventKey;
+use fda_mumbai_tracker::models::{Article, Candidate, LlmAction};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -54,7 +54,7 @@ fn ratio(numerator: usize, denominator: usize) -> Option<f64> {
     (denominator > 0).then_some(numerator as f64 / denominator as f64)
 }
 
-fn main() -> Result<()> {
+fn main() -> AnyResult<()> {
     let path = std::env::args_os()
         .nth(1)
         .map(PathBuf::from)
@@ -70,7 +70,7 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn evaluate(corpus: &Corpus, predictions: &Predictions) -> Result<serde_json::Value> {
+fn evaluate(corpus: &Corpus, predictions: &Predictions) -> AnyResult<serde_json::Value> {
     let mut by_id = HashMap::new();
     for prediction in &predictions.cases {
         if by_id
@@ -101,8 +101,10 @@ fn evaluate(corpus: &Corpus, predictions: &Predictions) -> Result<serde_json::Va
         let mut expected = case
             .expected
             .iter()
-            .map(|action| Candidate::try_new(action.clone(), &case.article))
-            .collect::<std::result::Result<Vec<_>, _>>()
+            .map(|action| {
+                Candidate::try_new(action.clone(), &case.article)?.context("out-of-scope label")
+            })
+            .collect::<AnyResult<Vec<_>>>()
             .with_context(|| format!("invalid gold label in {}", case.id))?;
         let selected = !expected.is_empty();
         if selected && prediction.triaged {
@@ -117,7 +119,7 @@ fn evaluate(corpus: &Corpus, predictions: &Predictions) -> Result<serde_json::Va
         let mut case_true_positive = 0;
         let mut case_false_positive = 0;
         for action in &prediction.actions {
-            let Ok(candidate) = Candidate::try_new(action.clone(), &case.article) else {
+            let Ok(Some(candidate)) = Candidate::try_new(action.clone(), &case.article) else {
                 invalid_predictions += 1;
                 case_invalid += 1;
                 action_counts.false_positive += 1;

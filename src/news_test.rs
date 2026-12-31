@@ -6,7 +6,7 @@ use super::{
     FetchedArticle, article_url, canonical, description_snippet, extract_snippet, fallback_snippet,
     select_for_enrichment,
 };
-use crate::domain::Article;
+use crate::models::Article;
 
 #[test]
 fn html_snippets() {
@@ -205,4 +205,23 @@ fn failed_downloads_are_distinct_from_an_already_seen_feed() {
             .expect("already seen")
             .is_empty()
     );
+}
+
+#[test]
+fn ranking_counts_distinct_signals_in_article_text() {
+    for (title, snippet, score) in [
+        ("Licence suspended", "Restaurants SEALED, sealed again", 7),
+        ("Licence revoked", "Quick-commerce", 4),
+        ("Maharashtra", "FDA update", 9),
+        ("Licence cancellation", "Stock seized", 7),
+    ] {
+        let item = Article {
+            title: title.into(),
+            snippet: Some(snippet.into()),
+            source: Some("Hotel News".into()),
+            published: None,
+            url: "https://example.test/story".into(),
+        };
+        assert_eq!(super::enforcement_score(&item), score, "{title}: {snippet}");
+    }
 }

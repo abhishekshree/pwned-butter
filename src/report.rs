@@ -1,6 +1,8 @@
 use serde_json::{Value, json};
 
-#[derive(Debug, Default, Clone)]
+use crate::models::Candidate;
+
+#[derive(Debug, Default, Clone, serde::Serialize)]
 pub struct RunMetrics {
     pub triage_calls: usize,
     pub extraction_calls: usize,
@@ -22,42 +24,29 @@ impl RunMetrics {
     }
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, serde::Serialize)]
 pub struct RunReport {
     pub articles_seen: usize,
     pub articles_new: usize,
     pub processed_urls: Vec<String>,
     pub actions_skipped: usize,
     pub actions_upserted: usize,
+    #[serde(flatten)]
     pub metrics: RunMetrics,
-    pub degraded: bool,
+    pub candidates: Vec<Candidate>,
 }
 
 impl RunReport {
+    pub fn degraded(&self) -> bool {
+        self.metrics.triage_failures + self.metrics.extraction_failures > 0
+    }
+
     /// One representation of a run's metrics for the `fetch_runs.details` column.
     pub fn to_details(&self) -> Value {
-        json!({
-            "processed_urls": self.processed_urls,
-            "actions_skipped": self.actions_skipped,
-            "triage_calls": self.metrics.triage_calls,
-            "extraction_calls": self.metrics.extraction_calls,
-            "selected": self.metrics.selected,
-            "input_tokens": self.metrics.input_tokens,
-            "output_tokens": self.metrics.output_tokens,
-            "fallbacks": self.metrics.fallbacks,
-            "retries": self.metrics.retries,
-            "splits": self.metrics.splits,
-            "triage_failures": self.metrics.triage_failures,
-            "extraction_failures": self.metrics.extraction_failures,
-            "rejected": self.metrics.rejected,
-            "retry_urls": self.metrics.retry_urls,
-            "degraded": self.degraded,
-        })
+        let mut details = json!(self.metrics);
+        details["processed_urls"] = json!(self.processed_urls);
+        details["actions_skipped"] = json!(self.actions_skipped);
+        details["degraded"] = json!(self.degraded());
+        details
     }
-}
-
-#[derive(Debug, Default, Clone, Copy)]
-pub struct StoreOutcome {
-    pub inserted: usize,
-    pub skipped: usize,
 }

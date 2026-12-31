@@ -1,24 +1,27 @@
 use std::ptr::eq;
 
+use anyhow::Result as AnyResult;
 use serde_json::{Value, json};
 
-use super::{
-    absolute, evidence, extract, extraction_payload, partition_batch, process_extracted_batch,
-    split, triage_payload,
-};
-use crate::config::{Config, Llm, SecretString};
-use crate::domain::Article;
-use crate::models::LlmAction;
+use super::{RunReport, absolute, evidence, extraction_payload, process, split, triage_payload};
+use crate::models::{Article, LlmAction};
 use crate::report::RunMetrics;
 
-fn config() -> Config {
-    Config {
-        database_url: SecretString::new(String::new()),
-        llm: Llm {
-            key: SecretString::new("key".into()),
-            model: "model".into(),
-            fallbacks: Vec::new(),
-        },
+struct Replay<'a>(std::slice::Iter<'a, Option<&'a str>>);
+
+impl super::CompletionClient for Replay<'_> {
+    async fn run<T>(
+        &mut self,
+        _: super::Stage,
+        _: &str,
+        _: &mut RunMetrics,
+        parse: impl Fn(&str) -> AnyResult<T>,
+    ) -> AnyResult<Option<T>> {
+        self.0
+            .next()
+            .expect("unexpected model call")
+            .map(parse)
+            .transpose()
     }
 }
 
@@ -32,17 +35,41 @@ fn article(title: &str) -> Article {
     }
 }
 
-#[test]
-fn failed_and_pending_articles_remain_eligible_for_retry() {
-    let batch = [article("irrelevant"), article("pending")];
-    let mut kept = vec![];
-    let mut done = vec![];
-    partition_batch(&batch, &[1], &mut kept, &mut done);
-    assert_eq!(done, ["https://example.test/irrelevant"]);
+#[tokio::test]
+async fn replay_split_keeps_valid_results_and_retries_only_failed_sources() {
+    let items = [article("irrelevant"), article("valid"), article("failed")];
+    let mut replies = Replay([
+        Some(r#"{"indices":[1,2]}"#),
+        None,
+        Some(r#"{"actions":[{"sourceIndex":0,"establishment":"Cafe Shree","city":"Mumbai",
+        "actionType":"inspection","actionDate":"2026-12-30","details":"Officials found spoiled food in the kitchen."}]}"#),
+        Some(r#"{"actions":[{"sourceIndex":7}]}"#),
+    ].iter());
+    let report = process(&mut replies, &items).await;
+    assert!(report.degraded());
+    assert_eq!(report.metrics.splits, 1);
+    assert_eq!(report.metrics.extraction_failures, 1);
     assert_eq!(
-        kept.first().map(|item| item.title.as_str()),
-        Some("pending")
+        report.processed_urls,
+        [
+            "https://example.test/irrelevant",
+            "https://example.test/valid"
+        ]
     );
+    assert_eq!(
+        report.candidates.first().unwrap().source_url,
+        "https://example.test/valid"
+    );
+}
+
+#[tokio::test]
+async fn invalid_or_oversized_triage_never_marks_an_article_seen() {
+    for response in [None, Some(r#"{"indices":[1]}"#)] {
+        let report = process(&mut Replay([response].iter()), &[article("pending")]).await;
+        assert_eq!(report.to_details()["degraded"], true);
+        assert_eq!(report.metrics.triage_failures, 1);
+        assert!(report.processed_urls.is_empty());
+    }
 }
 
 #[test]
@@ -66,30 +93,29 @@ fn rejected_record_keeps_its_url_retryable_and_keeps_valid_candidates() {
         establishment: "Cafe India".into(),
         ..Default::default()
     };
-    let mut candidates = Vec::new();
 
-    let mut metrics = RunMetrics::default();
-    let mut processed = Vec::new();
-    process_extracted_batch(
+    let mut output = RunReport::default();
+    output.record(
         &[&source, &excluded, &missing_city],
         vec![
             (&source, valid),
             (&source, invalid),
             (&missing_city, incomplete),
         ],
-        &mut candidates,
-        &mut metrics,
-        &mut processed,
     );
 
     assert_eq!(
-        metrics.rejected, 2,
+        output.metrics.rejected, 2,
         "the invalid record must be counted as rejected"
     );
-    assert_eq!(metrics.retry_urls, [source.url, missing_city.url]);
-    assert_eq!(candidates.len(), 1, "the valid candidate must be retained");
+    assert_eq!(output.metrics.retry_urls, [source.url, missing_city.url]);
     assert_eq!(
-        processed,
+        output.candidates.len(),
+        1,
+        "the valid candidate must be retained"
+    );
+    assert_eq!(
+        output.processed_urls,
         [excluded.url],
         "the rejected source remains retryable while an excluded source is processed"
     );
@@ -103,24 +129,17 @@ fn out_of_scope_records_are_terminal() {
         city: Some("Delhi".into()),
         ..Default::default()
     };
-    let mut metrics = RunMetrics::default();
-    let mut processed = Vec::new();
+    let mut output = RunReport::default();
 
-    process_extracted_batch(
-        &[&source],
-        vec![(&source, action)],
-        &mut Vec::new(),
-        &mut metrics,
-        &mut processed,
-    );
+    output.record(&[&source], vec![(&source, action)]);
 
-    assert_eq!(processed, [source.url]);
-    assert!(metrics.retry_urls.is_empty());
+    assert_eq!(output.processed_urls, [source.url]);
+    assert!(output.metrics.retry_urls.is_empty());
 }
 
 #[tokio::test]
 async fn empty_items_skip_llm() {
-    let extraction = extract(&config(), &[]).await.unwrap();
+    let extraction = process(&mut Replay([].iter()), &[]).await;
     assert!(extraction.candidates.is_empty());
     assert_eq!(
         extraction.metrics.triage_calls + extraction.metrics.extraction_calls,

@@ -28,7 +28,27 @@ fn schemas_require_closed_objects_and_full_action_shape() {
     assert_eq!(extraction["required"], json!(["actions"]));
     let action = &extraction["properties"]["actions"]["items"];
     assert_eq!(action["additionalProperties"], false);
-    assert_eq!(action["required"].as_array().map(Vec::len), Some(14));
+    let fields = valid_action();
+    let required = action["required"].as_array().unwrap();
+    assert_eq!(required.len(), fields.as_object().unwrap().len());
+    for field in required {
+        assert!(
+            fields.get(field.as_str().unwrap()).is_some(),
+            "unexpected schema field {field}"
+        );
+    }
+    assert!(
+        action["properties"]["actionType"]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("improvement_notice"))
+    );
+    assert!(
+        action["properties"]["outletType"]["anyOf"][0]["enum"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("cloud_kitchen"))
+    );
     assert_eq!(
         action["properties"]["violations"]["items"]["type"],
         "string"

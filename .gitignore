@@ -7,3 +7,4 @@
 data/
 .omo/
 *.snap.new
+mutants.out/

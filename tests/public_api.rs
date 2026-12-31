@@ -5,7 +5,8 @@ use std::fs::{self, File};
 use serde_json::json;
 
 use fda_mumbai_tracker::artifacts::write_json;
-use fda_mumbai_tracker::domain::{CoveredCity, EventKey};
+use fda_mumbai_tracker::matching::EventKey;
+use fda_mumbai_tracker::models::CoveredCity;
 
 fn same_event(a: &str, b: &str) -> bool {
     EventKey::new(a, None).matches(&EventKey::new(b, None))

@@ -4,13 +4,13 @@ use std::time::Duration;
 use anyhow::{Context, Result as AnyResult};
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::json;
+use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
-use sqlx::{PgPool, Row};
 
 use crate::config::Config;
-use crate::domain::{Candidate, CoveredCity, EventKey};
-use crate::models::ActionType;
-use crate::report::{RunReport, StoreOutcome};
+use crate::matching::EventKey;
+use crate::models::{ActionType, Candidate, CoveredCity};
+use crate::report::RunReport;
 
 pub async fn pool(config: &Config) -> AnyResult<PgPool> {
     PgPoolOptions::new()
@@ -71,9 +71,9 @@ fn same_event_scope(
 }
 
 /// `EventKey` is the dedup authority; the SQL EXCLUDE constraint is the backstop.
-pub(crate) async fn upsert_actions(pool: &PgPool, rows: &[Candidate]) -> AnyResult<StoreOutcome> {
+pub(crate) async fn upsert_actions(pool: &PgPool, rows: &[Candidate]) -> AnyResult<usize> {
     let mut tx = pool.begin().await?;
-    let mut outcome = StoreOutcome::default();
+    let mut inserted = 0;
     for r in rows {
         // Two inclusive five-day SQL ranges overlap up to ten days apart.
         let key = EventKey::from_candidate(r);
@@ -92,10 +92,9 @@ pub(crate) async fn upsert_actions(pool: &PgPool, rows: &[Candidate]) -> AnyResu
                     city.as_deref().and_then(CoveredCity::parse),
                 ))
         }) {
-            outcome.skipped += 1;
             continue;
         }
-        let written = usize::try_from(
+        inserted += usize::try_from(
             sqlx::query(INSERT_SQL)
                 .bind(&r.establishment)
                 .bind(&r.area)
@@ -118,18 +117,16 @@ pub(crate) async fn upsert_actions(pool: &PgPool, rows: &[Candidate]) -> AnyResu
                 .await?
                 .rows_affected(),
         )?;
-        outcome.inserted += written;
-        outcome.skipped += usize::from(written == 0);
     }
     tx.commit().await?;
-    Ok(outcome)
+    Ok(inserted)
 }
 
 pub(crate) async fn begin_run(pool: &PgPool) -> AnyResult<i64> {
-    let row = sqlx::query("INSERT INTO fetch_runs (status) VALUES ('running') RETURNING id")
+    sqlx::query_scalar("INSERT INTO fetch_runs (status) VALUES ('running') RETURNING id")
         .fetch_one(pool)
-        .await?;
-    row.try_get("id").map_err(Into::into)
+        .await
+        .context("start scrape run")
 }
 
 pub(crate) async fn finish_run(
@@ -152,8 +149,8 @@ pub(crate) async fn finish_run(
     .bind(i64::try_from(report.metrics.total_calls())?)
     .bind(&details_json)
     .bind(run_id)
-    .bind(if report.degraded { "error" } else { "ok" })
-    .bind(report.degraded.then_some("incomplete LLM processing"))
+    .bind(if report.degraded() { "error" } else { "ok" })
+    .bind(report.degraded().then_some("incomplete LLM processing"))
     .execute(pool)
     .await?;
     Ok(())

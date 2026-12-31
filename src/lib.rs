@@ -1,14 +1,14 @@
 pub mod artifacts;
 pub mod config;
-pub mod context;
 pub mod db;
-pub mod domain;
-pub mod error;
-pub mod ingest;
-pub mod llm;
+mod llm;
 mod logging;
+pub mod matching;
 pub mod models;
+mod news;
 pub mod report;
+mod rules;
+pub mod scrape;
+mod validation;
 
-pub use ingest::{news, rules, scrape};
 pub use logging::init;

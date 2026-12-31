@@ -1,29 +1,25 @@
 use std::cmp::Reverse;
 use std::collections::HashSet;
-use std::future::Future;
-use std::sync::{Arc, OnceLock};
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result as AnyResult};
 use chrono::{DateTime, Utc};
+use futures_util::{StreamExt, stream};
 use rss::Channel;
 use scraper::{Html, Selector};
-use tokio::sync::Semaphore;
 use tokio::time::sleep;
-use tracing::{error, info, instrument, warn};
+use tracing::{info, instrument, warn};
 use urlencoding::encode;
 
-use crate::domain::Article;
-use crate::rules::rules;
+use crate::models::Article;
+use crate::rules::RULES;
 
-pub(crate) const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-pub(crate) const MAX_ITEMS: usize = 100;
-const FETCH_CONCURRENCY: usize = 8;
+pub const MAX_ITEMS: usize = 100;
 /// One huge publisher page can OOM the run before the snippet is truncated.
 const MAX_ARTICLE_BYTES: u64 = 5 * 1024 * 1024;
-// Limit concurrent requests to the same RSS host.
-const RSS_CONCURRENCY: usize = 4;
 
 fn news_url(query: &str) -> String {
     format!(
@@ -55,30 +51,6 @@ fn description_snippet(raw: &str) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-async fn fan_out<T, Fut>(concurrency: usize, jobs: Vec<Fut>) -> Vec<T>
-where
-    Fut: Future<Output = T> + Send + 'static,
-    T: Send + 'static,
-{
-    let sem = Arc::new(Semaphore::new(concurrency));
-    let mut handles = Vec::with_capacity(jobs.len());
-    for job in jobs {
-        let sem = Arc::clone(&sem);
-        handles.push(tokio::spawn(async move {
-            let _permit = sem.acquire_owned().await.expect("semaphore closed");
-            job.await
-        }));
-    }
-    let mut out = Vec::with_capacity(handles.len());
-    for h in handles {
-        match h.await {
-            Ok(v) => out.push(v),
-            Err(e) => error!("fan-out task failed: {e}"),
-        }
-    }
-    out
-}
-
 /// One retry covers transient 503 storms; a sustained block shows up as seen=0.
 async fn fetch_feed(client: &reqwest::Client, url: &str) -> AnyResult<Vec<Article>> {
     match fetch_feed_once(client, url).await {
@@ -93,61 +65,38 @@ async fn fetch_feed(client: &reqwest::Client, url: &str) -> AnyResult<Vec<Articl
 }
 
 async fn fetch_feed_once(client: &reqwest::Client, url: &str) -> AnyResult<Vec<Article>> {
-    let resp = client
-        .get(url)
-        .send()
-        .await
-        .context("rss get")?
-        .error_for_status()?;
-    if resp.content_length().is_some_and(|n| n > MAX_ARTICLE_BYTES) {
-        anyhow::bail!("rss feed too large: {url}");
-    }
-    let bytes = resp.bytes().await.context("rss bytes")?;
-    if u64::try_from(bytes.len()).is_ok_and(|len| len > MAX_ARTICLE_BYTES) {
-        anyhow::bail!("rss feed too large: {url}");
-    }
+    let (_, bytes) = download(client, url).await.context("download RSS feed")?;
     let channel = Channel::read_from(&bytes[..]).context("rss parse")?;
-    let mut items = Vec::new();
-    for it in channel.into_items() {
-        let Some(title) = it.title() else { continue };
-        let title = title.trim();
-        if title.is_empty() {
-            continue;
-        }
-        let Some(link) = it.link() else { continue };
-        let link = link.trim();
-        if link.is_empty() {
-            continue;
-        }
-        let published = it
-            .pub_date()
-            .and_then(|d| DateTime::parse_from_rfc2822(d).ok())
-            .map(|dt| dt.with_timezone(&Utc));
-        items.push(Article {
-            title: title.to_string(),
-            url: article_url(link),
-            source: it.source().and_then(|s| s.title().map(str::to_string)),
-            published,
-            snippet: it.description().and_then(description_snippet),
-        });
-    }
-    Ok(items)
+    Ok(channel
+        .items()
+        .iter()
+        .filter_map(|item| {
+            let title = item.title()?.trim();
+            let link = item.link()?.trim();
+            if title.is_empty() || link.is_empty() {
+                return None;
+            }
+            Some(Article {
+                title: title.to_owned(),
+                url: article_url(link),
+                source: item.source().and_then(|s| s.title()).map(str::to_owned),
+                published: item
+                    .pub_date()
+                    .and_then(|d| DateTime::parse_from_rfc2822(d).ok())
+                    .map(|dt| dt.to_utc()),
+                snippet: item.description().and_then(description_snippet),
+            })
+        })
+        .collect())
 }
 
 #[instrument(skip(client))]
-pub(crate) async fn fetch_items(client: &reqwest::Client) -> AnyResult<Vec<Article>> {
-    let jobs = rules()
-        .news
-        .queries
-        .iter()
-        .map(|query| {
-            let url = news_url(query);
-            let client = (*client).clone();
-            async move { fetch_feed(&client, &url).await }
-        })
-        .collect();
-    let mut items: Vec<Article> = Vec::new();
-    for res in fan_out(RSS_CONCURRENCY, jobs).await {
+pub async fn fetch_items(client: &reqwest::Client) -> AnyResult<Vec<Article>> {
+    let mut feeds = stream::iter(&RULES.news.queries)
+        .map(|query| async move { fetch_feed(client, &news_url(query)).await })
+        .buffered(4);
+    let mut items = Vec::new();
+    while let Some(res) = feeds.next().await {
         match res {
             Ok(found) => items.extend(found),
             Err(e) => warn!("rss query failed: {e}"),
@@ -158,30 +107,27 @@ pub(crate) async fn fetch_items(client: &reqwest::Client) -> AnyResult<Vec<Artic
     items.retain(|item| seen.insert(item.url.clone()));
     info!(
         "rss: {fetched} hits from {} queries, {} distinct article URLs",
-        rules().news.queries.len(),
+        RULES.news.queries.len(),
         items.len()
     );
     Ok(items)
 }
 
-fn enforcement_score(item: &Article) -> u32 {
-    let config = &rules().news;
-    let hay = item.haystack();
-    let any = |words: &[String]| words.iter().any(|w| hay.contains(w));
-    let mut score = 8 * u32::from(any(&config.authority_signals));
-    score = score
-        .saturating_add(3 * u32::from(any(&config.licence_words) && any(&config.licence_actions)));
-    let action_hits = u32::try_from(
-        config
-            .action_signals
-            .iter()
-            .filter(|s| hay.contains(*s))
-            .count(),
+fn enforcement_score(item: &Article) -> usize {
+    let config = &RULES.news;
+    let text = format!(
+        "{} {} {}",
+        item.title,
+        item.snippet.as_deref().unwrap_or_default(),
+        item.source.as_deref().unwrap_or_default()
     )
-    .unwrap_or(u32::MAX);
-    score = score.saturating_add(action_hits.saturating_mul(3));
-    score = score.saturating_add(u32::from(any(&config.venue_signals)));
-    score
+    .to_lowercase();
+    let licence = config.licence_words.is_match(&text) && config.licence_actions.is_match(&text);
+    let actions = config.action_signals.count(&text);
+    8 * usize::from(config.authority_signals.is_match(&text))
+        + 3 * usize::from(licence)
+        + 3 * actions
+        + usize::from(config.venue_signals.is_match(&text))
 }
 
 fn select_for_enrichment(
@@ -203,8 +149,7 @@ fn select_for_enrichment(
 
 fn extract_snippet(document: &str) -> Option<String> {
     // The RSS headline travels separately. Spend the text budget on evidence.
-    static BODY: OnceLock<Selector> = OnceLock::new();
-    let selector = BODY.get_or_init(|| {
+    static BODY: LazyLock<Selector> = LazyLock::new(|| {
         Selector::parse(
             "p, article li, article tr, [itemprop=articleBody] li, [itemprop=articleBody] tr",
         )
@@ -212,7 +157,7 @@ fn extract_snippet(document: &str) -> Option<String> {
     });
     let html = Html::parse_document(document);
     let mut body = String::new();
-    for element in html.select(selector) {
+    for element in html.select(&BODY) {
         let line = element
             .text()
             .map(str::trim)
@@ -241,22 +186,32 @@ struct FetchedArticle {
     snippet: Option<String>,
 }
 
-async fn fetch_article(client: &reqwest::Client, url: &str) -> AnyResult<FetchedArticle> {
-    let resp = client
+async fn download(client: &reqwest::Client, url: &str) -> AnyResult<(String, Vec<u8>)> {
+    let mut response = client
         .get(url)
         .send()
         .await
-        .with_context(|| format!("article get: {url}"))?
+        .context("news request")?
         .error_for_status()?;
-    let final_url = resp.url().to_string();
-    if resp.content_length().is_some_and(|n| n > MAX_ARTICLE_BYTES) {
-        anyhow::bail!("article too large: {url}");
+    if response
+        .content_length()
+        .is_some_and(|n| n > MAX_ARTICLE_BYTES)
+    {
+        anyhow::bail!("response too large: {url}");
     }
-    let bytes = resp.bytes().await.context("article body")?;
-    // Content-Length is advisory; reject an oversized body after the read too.
-    if u64::try_from(bytes.len()).is_ok_and(|len| len > MAX_ARTICLE_BYTES) {
-        anyhow::bail!("article too large: {url}");
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.context("read news body")? {
+        anyhow::ensure!(
+            u64::try_from(bytes.len() + chunk.len())? <= MAX_ARTICLE_BYTES,
+            "response too large: {url}"
+        );
+        bytes.extend_from_slice(&chunk);
     }
+    Ok((response.url().to_string(), bytes))
+}
+
+async fn fetch_article(client: &reqwest::Client, url: &str) -> AnyResult<FetchedArticle> {
+    let (final_url, bytes) = download(client, url).await.context("download article")?;
     let text = String::from_utf8_lossy(&bytes);
     Ok(FetchedArticle {
         final_url,
@@ -284,33 +239,27 @@ fn canonical(item: &Article, fetched: Option<FetchedArticle>) -> (String, Option
     }
 }
 
-#[instrument(skip(client, items, seen), fields(max_items = max_items, available = items.len()))]
-pub(crate) async fn enrich(
+#[instrument(skip(client, items, seen), fields(max_items = MAX_ITEMS, available = items.len()))]
+pub async fn enrich(
     client: &reqwest::Client,
     items: Vec<Article>,
     seen: &HashSet<String>,
-    max_items: usize,
 ) -> AnyResult<Vec<Article>> {
     let available = items.len();
-    let items = select_for_enrichment(items, seen, max_items);
+    let items = select_for_enrichment(items, seen, MAX_ITEMS);
     info!(
         "article enrichment: selected {}/{} highest-signal RSS items",
         items.len(),
         available
     );
-    let jobs = items
-        .into_iter()
-        .map(|item| {
-            let client = (*client).clone();
-            let url = item.url.clone();
-            async move {
-                let res = fetch_article(&client, &url).await;
-                (item, res)
-            }
+    let results = stream::iter(items)
+        .map(|item| async move {
+            let result = fetch_article(client, &item.url).await;
+            (item, result)
         })
-        .collect();
-    let results = fan_out(FETCH_CONCURRENCY, jobs).await;
-
+        .buffered(8)
+        .collect()
+        .await;
     collect_articles(results, seen)
 }
 
@@ -349,11 +298,7 @@ fn collect_articles(
         unreadable == 0 || !out.is_empty(),
         "no usable article text for {unreadable} unseen stories"
     );
-    out.sort_by(|a, b| {
-        b.published
-            .unwrap_or(DateTime::<Utc>::MIN_UTC)
-            .cmp(&a.published.unwrap_or(DateTime::<Utc>::MIN_UTC))
-    });
+    out.sort_by_key(|item| Reverse(item.published.unwrap_or(DateTime::<Utc>::MIN_UTC)));
     Ok(out)
 }
 
