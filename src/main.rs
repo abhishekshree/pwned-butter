@@ -1,55 +1,22 @@
-use std::fs::{self, File};
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result as AnyResult};
 use jiff::{SignedDuration, Timestamp};
 use reqwest::Client;
-use serde_json::json;
 use tracing::info;
-use tracing_subscriber::EnvFilter;
-use tracing_subscriber::fmt;
-use tracing_subscriber::layer::{Layer, SubscriberExt};
 
 use fda_mumbai_tracker::config::{Llm, database_url};
 use fda_mumbai_tracker::llm::Groq;
-use fda_mumbai_tracker::{artifacts, db, news};
+use fda_mumbai_tracker::logging;
+use fda_mumbai_tracker::report::StageSeconds;
+use fda_mumbai_tracker::{db, news};
 
 const SEEN_DAYS: i64 = 21;
 
 #[tokio::main]
 async fn main() -> AnyResult<()> {
     dotenvy::dotenv().ok();
-    let dir = std::env::var_os("ARTIFACT_DIR").map(PathBuf::from);
-    let dir = dir.as_deref();
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    let stderr = fmt::layer()
-        .with_writer(std::io::stderr)
-        .with_target(false)
-        .with_filter(filter);
-    let (artifacts, log_guard) = if let Some(dir) = dir {
-        fs::create_dir_all(dir).context("create artifact directory")?;
-        let file = File::create(dir.join("llm.jsonl")).context("create Groq log")?;
-        let (writer, guard) = tracing_appender::non_blocking::NonBlockingBuilder::default()
-            .lossy(false)
-            .finish(file);
-        (
-            Some(
-                fmt::layer()
-                    .json()
-                    .with_writer(writer)
-                    .with_filter(EnvFilter::new("artifact=debug")),
-            ),
-            Some(guard),
-        )
-    } else {
-        (None, None)
-    };
-    let _log_guard = log_guard;
-    tracing::subscriber::set_global_default(
-        tracing_subscriber::registry().with(stderr).with(artifacts),
-    )
-    .context("initialize logging")?;
+    logging::init()?;
     let llm = Llm::from_env()?;
     let mut groq = Groq::new(&llm)?;
     let http = Client::builder()
@@ -67,17 +34,11 @@ async fn main() -> AnyResult<()> {
         let (items, already_seen) =
             tokio::try_join!(news::fetch_items(&http), db::seen_urls(&pool, seen))?;
         let feed = started.elapsed().as_secs_f64();
-        if let Some(dir) = dir {
-            artifacts::write_snapshot(&dir.join("items.json"), &items).await?;
-        }
 
         let started = Instant::now();
         let articles_seen = items.len();
         let articles = news::enrich(&http, items, already_seen).await?;
         let enrichment = started.elapsed().as_secs_f64();
-        if let Some(dir) = dir {
-            artifacts::write_snapshot(&dir.join("articles.json"), &articles).await?;
-        }
 
         let started = Instant::now();
         let mut report = groq.process(&articles).await;
@@ -89,17 +50,12 @@ async fn main() -> AnyResult<()> {
 
         report.articles_seen = articles_seen;
         report.actions_skipped = report.candidates.len() - report.actions_upserted;
-        let Some(dir) = dir else {
-            return Ok(report);
+        report.stage_seconds = StageSeconds {
+            feed_fetch: feed,
+            article_enrichment: enrichment,
+            llm: inference,
+            database_upsert: writes,
         };
-        let mut run = json!(report);
-        run["degraded"] = json!(report.degraded());
-        run["model"] = json!(llm.model);
-        run["stage_seconds"] = json!({
-            "feed_fetch": feed, "article_enrichment": enrichment,
-            "llm": inference, "database_upsert": writes
-        });
-        artifacts::write_snapshot(&dir.join("run.json"), &run).await?;
         Ok(report)
     }
     .await;
@@ -111,6 +67,13 @@ async fn main() -> AnyResult<()> {
         }
     };
     db::finish_run(&pool, run_id, &report, &llm.model).await?;
+    let mut summary = report.to_details();
+    summary["articles_seen"] = serde_json::json!(report.articles_seen);
+    summary["articles_new"] = serde_json::json!(report.articles_new);
+    summary["actions_upserted"] = serde_json::json!(report.actions_upserted);
+    summary["candidates"] = serde_json::json!(report.candidates.len());
+    summary["model"] = serde_json::json!(llm.model);
+    println!("{summary}");
     anyhow::ensure!(
         !report.degraded(),
         "run {run_id}: incomplete LLM processing"

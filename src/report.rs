@@ -25,6 +25,14 @@ impl RunMetrics {
     }
 }
 
+#[derive(Debug, Default, Clone, serde::Serialize)]
+pub struct StageSeconds {
+    pub feed_fetch: f64,
+    pub article_enrichment: f64,
+    pub llm: f64,
+    pub database_upsert: f64,
+}
+
 #[derive(Debug, Default, serde::Serialize)]
 pub struct RunReport {
     pub articles_seen: usize,
@@ -35,6 +43,7 @@ pub struct RunReport {
     #[serde(flatten)]
     pub metrics: RunMetrics,
     pub candidates: Vec<Candidate>,
+    pub stage_seconds: StageSeconds,
 }
 
 impl RunReport {
@@ -50,6 +59,7 @@ impl RunReport {
         details["processed_urls"] = json!(self.processed_urls);
         details["actions_skipped"] = json!(self.actions_skipped);
         details["degraded"] = json!(self.degraded());
+        details["stage_seconds"] = json!(self.stage_seconds);
         details
     }
 }

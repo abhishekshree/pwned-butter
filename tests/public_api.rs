@@ -1,28 +1,10 @@
 //! Tests that exercise only the crate's public surface.
-#![allow(clippy::expect_used)]
 
-use std::fs::{self, File};
-
-use serde_json::json;
-
-use fda_mumbai_tracker::artifacts::write_json;
 use fda_mumbai_tracker::matching::EventKey;
 use fda_mumbai_tracker::models::CoveredCity;
 
 fn same_event(a: &str, b: &str) -> bool {
     EventKey::new(a, None).matches(&EventKey::new(b, None))
-}
-
-#[test]
-fn writes_named_json_file() {
-    let dir = std::env::temp_dir().join(format!("pwned-butter-artifacts-{}", std::process::id()));
-    let value = json!({"ok": true});
-    write_json(&dir, "sample.json", &value).expect("write artifact");
-    let read: serde_json::Value =
-        serde_json::from_reader(File::open(dir.join("sample.json")).expect("open artifact"))
-            .expect("parse artifact");
-    assert_eq!(read, value);
-    fs::remove_dir_all(dir).ok();
 }
 
 #[test]

@@ -13,9 +13,6 @@ concurrency:
   group: daily-scrape
   cancel-in-progress: false
 
-env:
-  ARTIFACT_DIR: /tmp/artifacts
-
 jobs:
   scrape:
     runs-on: ubuntu-latest
@@ -55,7 +52,7 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-        run: ./target/release/local_scrape
+        run: ./target/release/local_scrape > "$RUNNER_TEMP/run-summary.json"
 
       - name: Summarize scrape
         if: always()
@@ -65,7 +62,7 @@ jobs:
           MIGRATION_OUTCOME: ${{ steps.migrations.outcome }}
           SCRAPE_OUTCOME: ${{ steps.scrape.outcome }}
         run: |
-          report="$ARTIFACT_DIR/run.json"
+          report="$RUNNER_TEMP/run-summary.json"
           echo "## Daily scrape ($JOB_STATUS)" >> "$GITHUB_STEP_SUMMARY"
           failed_steps=()
           for pair in "Build:$BUILD_OUTCOME" "Migrations:$MIGRATION_OUTCOME" "Scrape:$SCRAPE_OUTCOME"; do
@@ -84,7 +81,7 @@ jobs:
             exit 1
           fi
           jq -r '
-            "Seen \(.articles_seen) | New \(.articles_new) | Candidates \(.candidates | length) | Inserted \(.actions_upserted) | Skipped \(.actions_skipped)",
+            "Seen \(.articles_seen) | New \(.articles_new) | Candidates \(.candidates) | Inserted \(.actions_upserted) | Skipped \(.actions_skipped)",
             "",
             "Selected \(.selected) | Tokens in/out \(.input_tokens)/\(.output_tokens) | Fallbacks \(.fallbacks) | Retries \(.retries) | Split batches \(.splits)",
             "LLM calls \(.triage_calls + .extraction_calls) | Failed triage batches \(.triage_failures) | Failed extraction batches \(.extraction_failures) | Rejected records \(.rejected)",
@@ -97,27 +94,6 @@ jobs:
           if jq -e '.retry_urls | length > 0' "$report" >/dev/null; then
             echo "::warning title=Incomplete records::Some sources failed field validation. See the scrape log."
           fi
-
-      - name: Upload artifacts to Backblaze B2
-        if: always()
-        env:
-          B2_BUCKET: ${{ secrets.B2_BUCKET }}
-          RCLONE_CONFIG_B2_ACCOUNT: ${{ secrets.B2_KEY_ID }}
-          RCLONE_CONFIG_B2_KEY: ${{ secrets.B2_APPLICATION_KEY }}
-          RCLONE_CONFIG_B2_TYPE: b2
-          RUN_NUMBER: ${{ github.run_number }}
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: |
-          if [ -z "$B2_BUCKET" ] || [ -z "$RCLONE_CONFIG_B2_ACCOUNT" ] || [ -z "$RCLONE_CONFIG_B2_KEY" ]; then
-            echo "B2 secrets not set; skipping artifact upload"
-            exit 0
-          fi
-          # Distro package instead of curl | sudo bash; the install must not fail the run.
-          command -v rclone >/dev/null || sudo apt-get install -y rclone \
-            || { echo "::warning title=B2 upload skipped::rclone unavailable"; exit 0; }
-          rclone copy "$ARTIFACT_DIR" \
-            "B2:$B2_BUCKET/runs/$(date -u +%F)/run-$RUN_NUMBER-$RUN_ATTEMPT" \
-            || echo "::warning title=B2 upload failed::no archive for run $RUN_NUMBER-$RUN_ATTEMPT"
 
       - name: Ping healthchecks (end)
         if: always()

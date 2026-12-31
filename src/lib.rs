@@ -1,7 +1,7 @@
-pub mod artifacts;
 pub mod config;
 pub mod db;
 pub mod llm;
+pub mod logging;
 pub mod matching;
 pub mod models;
 pub mod news;

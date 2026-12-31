@@ -17,7 +17,7 @@ The [dashboard](web/README.md) reads from Neon. To change the default Qwen and G
 
 ## Check a run
 
-Check `fetch_runs.status` and `details` even when inserts are zero. Completed URLs stay cached for 21 days. Failed batches remain eligible for retry. Set `ARTIFACT_DIR` to save inputs, Groq exchanges and the run summary. Set the Actions secret `HEALTHCHECKS_PING_URL` for failure alerts.
+Check `fetch_runs.status` and `details` even when inserts are zero. Completed URLs stay cached for 21 days. Failed batches remain eligible for retry. Set the Actions secret `HEALTHCHECKS_PING_URL` for failure alerts.
 
 Run `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --doc --locked` and `cargo nextest run --profile ci --all-features --all-targets --locked`.
 

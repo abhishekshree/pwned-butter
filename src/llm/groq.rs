@@ -311,7 +311,7 @@ impl<'a> Groq<'a> {
                 );
                 continue;
             };
-            debug!(target: "artifact", model = model.name, input, output = %text, "llm_call");
+            debug!(model = model.name, input, output = %text, "llm_call");
             match parse(&text) {
                 Ok(value) => return Ok(Some(value)),
                 Err(error) => warn!(model = model.name, %error, "invalid Groq payload"),
