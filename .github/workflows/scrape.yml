@@ -58,43 +58,10 @@ jobs:
       - name: Summarize scrape
         if: always()
         env:
-          JOB_STATUS: ${{ job.status }}
           BUILD_OUTCOME: ${{ steps.build.outcome }}
           MIGRATION_OUTCOME: ${{ steps.migrations.outcome }}
           SCRAPE_OUTCOME: ${{ steps.scrape.outcome }}
-        run: |
-          report="$RUNNER_TEMP/run-summary.json"
-          echo "## Daily scrape ($JOB_STATUS)" >> "$GITHUB_STEP_SUMMARY"
-          failed_steps=()
-          for pair in "Build:$BUILD_OUTCOME" "Migrations:$MIGRATION_OUTCOME" "Scrape:$SCRAPE_OUTCOME"; do
-            name=${pair%%:*}
-            outcome=${pair#*:}
-            if [ "$outcome" = failure ] || [ "$outcome" = cancelled ]; then
-              failed_steps+=("$name ($outcome)")
-            fi
-          done
-          if [ ${#failed_steps[@]} -gt 0 ]; then
-            echo "Failed steps: ${failed_steps[*]}" >> "$GITHUB_STEP_SUMMARY"
-            echo "::error title=Scrape workflow failed::${failed_steps[*]}"
-          fi
-          if [ ! -s "$report" ]; then
-            echo "No run report was written. Check the failed step above and its log." >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          jq -r '
-            "Seen \(.articles_seen) | New \(.articles_new) | Candidates \(.candidates) | Inserted \(.actions_upserted) | Skipped \(.actions_skipped)",
-            "",
-            "Selected \(.selected) | Tokens in/out \(.input_tokens)/\(.output_tokens) | Fallbacks \(.fallbacks) | Retries \(.retries) | Split batches \(.splits)",
-            "LLM calls \(.triage_calls + .extraction_calls) | Failed triage batches \(.triage_failures) | Failed extraction batches \(.extraction_failures) | Rejected records \(.rejected)",
-            "Stage seconds: feed \(.stage_seconds.feed_fetch // 0), enrich \(.stage_seconds.article_enrichment // 0), LLM \(.stage_seconds.llm // 0), upsert \(.stage_seconds.database_upsert // 0)"
-          ' "$report" >> "$GITHUB_STEP_SUMMARY"
-          if jq -e '.degraded or (.triage_failures > 0) or (.extraction_failures > 0)' "$report" >/dev/null; then
-            echo "::error title=Incomplete scrape::Some LLM batches failed. See the run summary."
-            exit 1
-          fi
-          if jq -e '.retry_urls | length > 0' "$report" >/dev/null; then
-            echo "::warning title=Incomplete records::Some sources failed field validation. See the scrape log."
-          fi
+        run: python3 .github/scripts/summarize_scrape.py
 
       - name: Ping healthchecks (end)
         if: always()
