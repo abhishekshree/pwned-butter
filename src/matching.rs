@@ -3,8 +3,8 @@ use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 use crate::models::{ActionType, Candidate, CoveredCity};
 
-fn normalize_name(name: &str) -> String {
-    name.to_lowercase()
+fn normalize_name(lowercase: &str) -> String {
+    lowercase
         .replace('&', " and ")
         .nfd()
         .filter(|c| !matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{02bc}'))
@@ -73,13 +73,8 @@ impl<'a> EventKey<'a> {
     }
 
     pub(crate) fn normalized(self) -> NormalizedEventKey {
-        let without_possessive = has_possessive(self.establishment).then(|| {
-            let lowercase = self.establishment.to_lowercase();
-            normalize_name(&lowercase.replace("’s ", " ").replace("'s ", " "))
-        });
         NormalizedEventKey {
-            establishment: normalize_name(self.establishment),
-            without_possessive,
+            establishment: NormalizedName::new(self.establishment),
             city: self.city,
         }
     }
@@ -93,22 +88,32 @@ impl<'a> EventKey<'a> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NormalizedEventKey {
-    establishment: String,
-    without_possessive: Option<String>,
+    establishment: NormalizedName,
     city: Option<CoveredCity>,
 }
 
-impl NormalizedEventKey {
-    #[must_use]
-    pub(crate) fn matches(&self, other: &Self) -> bool {
-        if self.city.zip(other.city).is_some_and(|(a, b)| a != b) {
-            return false;
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NormalizedName {
+    canonical: String,
+    without_possessive: Option<String>,
+}
+
+impl NormalizedName {
+    fn new(name: &str) -> Self {
+        let lowercase = name.to_lowercase();
+        let without_possessive = has_possessive(&lowercase)
+            .then(|| normalize_name(&lowercase.replace("’s ", " ").replace("'s ", " ")));
+        Self {
+            canonical: normalize_name(&lowercase),
+            without_possessive,
         }
-        let (a, b) = (&self.establishment, &other.establishment);
+    }
+
+    fn matches(&self, other: &Self) -> bool {
+        let (a, b) = (&self.canonical, &other.canonical);
         if a == b || extends(a, b) || extends(b, a) {
             return true;
         }
-        // Limit spacing and possessive variants to full multi-word names.
         if !a.contains(' ') || !b.contains(' ') {
             return false;
         }
@@ -118,13 +123,18 @@ impl NormalizedEventKey {
         {
             return true;
         }
-        self.without_possessive
-            .as_deref()
-            .unwrap_or(self.establishment.as_str())
-            == other
-                .without_possessive
-                .as_deref()
-                .unwrap_or(other.establishment.as_str())
+        self.without_possessive.as_deref().unwrap_or(a)
+            == other.without_possessive.as_deref().unwrap_or(b)
+    }
+}
+
+impl NormalizedEventKey {
+    #[must_use]
+    pub(crate) fn matches(&self, other: &Self) -> bool {
+        if self.city.zip(other.city).is_some_and(|(a, b)| a != b) {
+            return false;
+        }
+        self.establishment.matches(&other.establishment)
     }
 }
 
