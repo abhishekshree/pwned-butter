@@ -1,6 +1,6 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
-use strum::{Display, EnumIter, EnumString, IntoEnumIterator, VariantNames};
+use strum::{Display, EnumIter, EnumString, IntoEnumIterator, IntoStaticStr, VariantNames};
 
 /// strum's `snake_case` keeps the DB value, serde name and prompt name in sync.
 #[derive(
@@ -13,6 +13,7 @@ use strum::{Display, EnumIter, EnumString, IntoEnumIterator, VariantNames};
     Serialize,
     Deserialize,
     EnumString,
+    IntoStaticStr,
     VariantNames,
     Display,
 )]
@@ -29,7 +30,9 @@ pub enum ActionType {
     Reopened,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, EnumString, VariantNames, Display)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, EnumString, IntoStaticStr, VariantNames, Display,
+)]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum OutletType {
@@ -81,11 +84,12 @@ where
 }
 
 /// The only cities this tracker covers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumIter, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumIter, IntoStaticStr, VariantNames, Serialize)]
 pub enum CoveredCity {
     Mumbai,
     Pune,
     Thane,
+    #[strum(serialize = "Navi Mumbai")]
     NaviMumbai,
     Lonavala,
 }
@@ -94,26 +98,20 @@ impl CoveredCity {
     /// Accepts locality qualifiers ("Mumbai Suburban") but not prefix lookalikes ("Mumbaiwadi").
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
-        let value = raw.trim().to_lowercase();
-        Self::iter()
-            .filter(|city| {
-                let name = city.as_str().to_lowercase();
-                value
-                    .strip_prefix(&name)
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
-            })
-            .max_by_key(|city| city.as_str().len())
+        let value = raw.trim();
+        Self::iter().find(|city| {
+            let name = city.as_str();
+            value
+                .split_at_checked(name.len())
+                .is_some_and(|(prefix, rest)| {
+                    prefix.eq_ignore_ascii_case(name) && (rest.is_empty() || rest.starts_with(' '))
+                })
+        })
     }
 
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Mumbai => "Mumbai",
-            Self::Pune => "Pune",
-            Self::Thane => "Thane",
-            Self::NaviMumbai => "Navi Mumbai",
-            Self::Lonavala => "Lonavala",
-        }
+    pub fn as_str(self) -> &'static str {
+        self.into()
     }
 }
 

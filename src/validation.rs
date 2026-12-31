@@ -104,26 +104,21 @@ impl Candidate {
                 .take(6)
                 .collect(),
             source_url: article.url.clone(),
-            source_publisher: nonempty(article.source.as_deref()),
+            source_publisher: nonempty(article.source.as_deref()).map(str::to_owned),
             source_headline: Some(article.title.clone()),
             published_at: article.published,
         }))
     }
 }
 
-fn nonempty(v: Option<&str>) -> Option<String> {
-    v.map(str::trim)
+fn nonempty(value: Option<&str>) -> Option<&str> {
+    value
+        .map(str::trim)
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("null"))
-        .map(str::to_string)
 }
 
 fn bounded_field(value: Option<&str>, max: usize) -> Option<String> {
-    let mut value = nonempty(value)?;
-    if let Some((end, _)) = value.char_indices().nth(max) {
-        value.truncate(end);
-        value.truncate(value.trim_end().len());
-    }
-    Some(value)
+    Some(crate::prefix(nonempty(value)?, max).trim_end().to_owned())
 }
 
 #[cfg(test)]

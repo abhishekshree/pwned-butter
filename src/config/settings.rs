@@ -5,35 +5,33 @@ use anyhow::{Context, Result as AnyResult, bail};
 use super::SecretString;
 
 /// Groq credentials and model selection.
-#[derive(Debug, Clone)]
+pub const QWEN: &str = "qwen/qwen3.8-27b";
+pub const GPT_OSS: &str = "openai/gpt-oss-120b";
+
+#[derive(Debug)]
 pub struct Llm {
     pub key: SecretString,
     pub model: String,
     pub fallbacks: Vec<String>,
 }
 
-#[derive(Debug, Clone)]
-pub struct Config {
-    pub database_url: SecretString,
-    pub llm: Llm,
+pub fn database_url() -> AnyResult<SecretString> {
+    secret("DATABASE_URL")
 }
 
-impl Config {
+impl Llm {
     pub fn from_env() -> AnyResult<Self> {
-        let model = var("GROQ_MODEL").unwrap_or_else(|_| "qwen/qwen3.8-27b".into());
-        let fallbacks = var("GROQ_FALLBACKS").unwrap_or_else(|_| "openai/gpt-oss-120b".into());
+        let model = var("GROQ_MODEL").unwrap_or_else(|_| QWEN.into());
+        let fallbacks = var("GROQ_FALLBACKS").unwrap_or_else(|_| GPT_OSS.into());
         Ok(Self {
-            database_url: secret("DATABASE_URL")?,
-            llm: Llm {
-                key: secret("GROQ_API_KEY")?,
-                model: non_empty("GROQ_MODEL", model)?,
-                fallbacks: fallbacks
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|m| !m.is_empty())
-                    .map(str::to_owned)
-                    .collect(),
-            },
+            key: secret("GROQ_API_KEY")?,
+            model: non_empty("GROQ_MODEL", model)?,
+            fallbacks: fallbacks
+                .split(',')
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .map(str::to_owned)
+                .collect(),
         })
     }
 }

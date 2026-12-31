@@ -7,21 +7,21 @@ use serde_json::json;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 
-use crate::config::Config;
+use crate::config::SecretString;
 use crate::matching::EventKey;
 use crate::models::{ActionType, Candidate, CoveredCity};
 use crate::report::RunReport;
 
-pub async fn pool(config: &Config) -> AnyResult<PgPool> {
+pub async fn pool(database_url: &SecretString) -> AnyResult<PgPool> {
     PgPoolOptions::new()
         .max_connections(5)
         .acquire_timeout(Duration::from_secs(15))
-        .connect(config.database_url.expose())
+        .connect(database_url.expose())
         .await
         .context("connect to neon")
 }
 
-pub(crate) async fn seen_urls(pool: &PgPool, cutoff: DateTime<Utc>) -> AnyResult<HashSet<String>> {
+pub async fn seen_urls(pool: &PgPool, cutoff: DateTime<Utc>) -> AnyResult<HashSet<String>> {
     // Give an incomplete source one more attempt within the seen window,
     // even if another outlet from the same roundup was already inserted.
     Ok(sqlx::query_scalar::<_, String>(
@@ -71,7 +71,7 @@ fn same_event_scope(
 }
 
 /// `EventKey` is the dedup authority; the SQL EXCLUDE constraint is the backstop.
-pub(crate) async fn upsert_actions(pool: &PgPool, rows: &[Candidate]) -> AnyResult<usize> {
+pub async fn upsert_actions(pool: &PgPool, rows: &[Candidate]) -> AnyResult<usize> {
     let mut tx = pool.begin().await?;
     let mut inserted = 0;
     for r in rows {
@@ -101,8 +101,8 @@ pub(crate) async fn upsert_actions(pool: &PgPool, rows: &[Candidate]) -> AnyResu
                 .bind(r.city.as_str())
                 .bind(&r.brand)
                 .bind(&r.operator)
-                .bind(r.outlet_type.map(|t| t.to_string()))
-                .bind(r.action_type.to_string())
+                .bind(r.outlet_type.map(<&'static str>::from))
+                .bind(<&'static str>::from(r.action_type))
                 .bind(r.action_date)
                 .bind(&r.violations)
                 .bind(r.compliance_score)
@@ -122,14 +122,14 @@ pub(crate) async fn upsert_actions(pool: &PgPool, rows: &[Candidate]) -> AnyResu
     Ok(inserted)
 }
 
-pub(crate) async fn begin_run(pool: &PgPool) -> AnyResult<i64> {
+pub async fn begin_run(pool: &PgPool) -> AnyResult<i64> {
     sqlx::query_scalar("INSERT INTO fetch_runs (status) VALUES ('running') RETURNING id")
         .fetch_one(pool)
         .await
         .context("start scrape run")
 }
 
-pub(crate) async fn finish_run(
+pub async fn finish_run(
     pool: &PgPool,
     run_id: i64,
     report: &RunReport,
@@ -156,7 +156,7 @@ pub(crate) async fn finish_run(
     Ok(())
 }
 
-pub(crate) async fn fail_run(pool: &PgPool, run_id: i64, error: &str) -> AnyResult<()> {
+pub async fn fail_run(pool: &PgPool, run_id: i64, error: &str) -> AnyResult<()> {
     sqlx::query(
         "UPDATE fetch_runs SET finished_at = now(), status = 'error', error = $1 WHERE id = $2",
     )

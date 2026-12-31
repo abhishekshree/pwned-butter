@@ -8,6 +8,7 @@ license = "MIT"
 repository = "https://github.com/abhishekshree/pwned-butter"
 keywords = ["fda", "mumbai", "scraper", "etl"]
 categories = ["command-line-utilities", "data-processing"]
+default-run = "local_scrape"
 
 [lib]
 name = "fda_mumbai_tracker"
@@ -15,7 +16,7 @@ path = "src/lib.rs"
 
 [[bin]]
 name = "local_scrape"
-path = "src/bin/local_scrape.rs"
+path = "src/main.rs"
 
 [[bin]]
 name = "migrate"

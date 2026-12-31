@@ -60,7 +60,7 @@ fn prioritises_explicit_enforcement_before_generic_news() {
         published: Some(now - Duration::hours(2)),
         snippet: None,
     };
-    let selected = select_for_enrichment(vec![generic, action], &HashSet::default(), 1);
+    let selected = select_for_enrichment(vec![generic, action], &HashSet::new(), 1);
     assert_eq!(selected[0].url, "https://example.test/action");
 }
 
@@ -152,7 +152,7 @@ fn processed_stories_do_not_consume_the_fetch_budget() {
         url: "https://example.test/new".into(),
         ..old.clone()
     };
-    let seen = std::iter::once(old.url.clone()).collect();
+    let seen = HashSet::from([old.url.clone()]);
     let selected = select_for_enrichment(vec![old, fresh], &seen, 1);
     assert_eq!(
         selected.first().map(|item| item.url.as_str()),
@@ -191,8 +191,8 @@ fn title_only_page_uses_rss_evidence_after_redirect() {
     assert_eq!(text, item.snippet);
 }
 
-#[test]
-fn failed_downloads_are_distinct_from_an_already_seen_feed() {
+#[tokio::test]
+async fn failed_downloads_are_distinct_from_an_already_seen_feed() {
     let item = Article {
         title: "Mumbai update".into(),
         url: "https://example.test".into(),
@@ -200,11 +200,16 @@ fn failed_downloads_are_distinct_from_an_already_seen_feed() {
         source: None,
         snippet: None,
     };
-    let failed = || vec![(item.clone(), Err(anyhow::anyhow!("blocked")))];
-    assert!(super::collect_articles(failed(), &HashSet::default()).is_err());
-    let seen = std::iter::once(item.url.clone()).collect();
+    let failed = || futures_util::stream::iter([(item.clone(), Err(anyhow::anyhow!("blocked")))]);
     assert!(
-        super::collect_articles(failed(), &seen)
+        super::collect_articles(failed(), HashSet::new())
+            .await
+            .is_err()
+    );
+    let seen = HashSet::from([item.url.clone()]);
+    assert!(
+        super::collect_articles(failed(), seen)
+            .await
             .expect("already seen")
             .is_empty()
     );
@@ -227,4 +232,37 @@ fn ranking_counts_distinct_signals_in_article_text() {
         };
         assert_eq!(super::enforcement_score(&item), score, "{title}: {snippet}");
     }
+}
+
+#[tokio::test]
+async fn redirects_keep_first_readable_story_and_skip_known_urls() -> anyhow::Result<()> {
+    let story = |title: &str, url: &str, text: Option<&str>| {
+        let item = Article {
+            title: title.into(),
+            url: title.into(),
+            published: None,
+            source: None,
+            snippet: None,
+        };
+        let fetched = FetchedArticle {
+            final_url: url.into(),
+            snippet: text.map(str::to_owned),
+        };
+        (item, Ok(fetched))
+    };
+    let results = futures_util::stream::iter([
+        story("old", "known", Some("old")),
+        story("blocked", "same", None),
+        story("first", "same", Some("body")),
+        story("second", "same", Some("other")),
+    ]);
+    let articles = super::collect_articles(results, HashSet::from(["known".into()])).await?;
+    assert_eq!(
+        articles
+            .iter()
+            .map(|a| a.title.as_str())
+            .collect::<Vec<_>>(),
+        ["first"]
+    );
+    Ok(())
 }

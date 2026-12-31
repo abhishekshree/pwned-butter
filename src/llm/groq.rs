@@ -1,20 +1,21 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result as AnyResult, bail};
-use reqwest::{Response, StatusCode, header::HeaderMap};
+use reqwest::{Client, Response, StatusCode, header::HeaderMap};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep};
-use tracing::{info, warn};
+use tracing::{debug, warn};
 
 use super::schema;
+use crate::config::{GPT_OSS, Llm, QWEN};
 use crate::report::RunMetrics;
 
-pub const ENDPOINT: &str = "https://api.groq.com/openai/v1/chat/completions";
+const ENDPOINT: &str = "https://api.groq.com/openai/v1/chat/completions";
 const MAX_WAIT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy)]
-pub enum Stage {
+pub(super) enum Stage {
     Triage,
     Extraction,
 }
@@ -35,39 +36,35 @@ impl Stage {
         };
         json!({
             "messages":[{"role":"system","content":prompt},{"role":"user","content":input}],
-            "temperature":0, "max_completion_tokens":self.default_limit(),
+            "temperature":0,
             "response_format":{"type":"json_schema","json_schema":{
                 "name":name, "strict":true, "schema":schema
             }}
         })
     }
-    const fn default_limit(self) -> u64 {
-        match self {
-            Self::Triage => 256,
-            Self::Extraction => 960,
-        }
-    }
 
     fn limit(self, model: &str) -> u64 {
         // GPT-OSS spends part of the completion budget on reasoning.
-        match model {
-            "openai/gpt-oss-120b" | "openai/gpt-oss-20b" => match self {
-                Self::Triage => 960,
-                Self::Extraction => 3328,
-            },
-            _ => self.default_limit(),
+        match (self, model) {
+            (Self::Triage, GPT_OSS | "openai/gpt-oss-20b") => 960,
+            (Self::Extraction, GPT_OSS | "openai/gpt-oss-20b") => 3328,
+            (Self::Triage, _) => 256,
+            (Self::Extraction, _) => 960,
         }
     }
 
-    fn for_model(self, mut body: Value, model: &str) -> Value {
+    fn set_model(self, body: &mut Value, model: &str) {
         body["model"] = json!(model);
         body["max_completion_tokens"] = json!(self.limit(model));
         match model {
-            "qwen/qwen3.8-27b" => body["reasoning_effort"] = json!("none"),
-            "openai/gpt-oss-120b" | "openai/gpt-oss-20b" => body["reasoning_effort"] = json!("low"),
-            _ => {}
+            QWEN => body["reasoning_effort"] = json!("none"),
+            GPT_OSS | "openai/gpt-oss-20b" => body["reasoning_effort"] = json!("low"),
+            _ => {
+                if let Some(fields) = body.as_object_mut() {
+                    fields.remove("reasoning_effort");
+                }
+            }
         }
-        body
     }
 }
 
@@ -128,11 +125,11 @@ struct Model<'a> {
 impl Model<'_> {
     async fn response(
         &mut self,
-        response: reqwest::Result<Response>,
-    ) -> AnyResult<Option<Completion>> {
-        let response = response
-            .inspect_err(|_| self.ready = Instant::now() + Duration::from_secs(2))
-            .context("send Groq request")?;
+        response: AnyResult<Response>,
+        metrics: &mut RunMetrics,
+    ) -> AnyResult<Option<String>> {
+        let response =
+            response.inspect_err(|_| self.ready = Instant::now() + Duration::from_secs(2))?;
         let status = response.status();
         let headers = response.headers();
         if let Some(wait) = retry_delay(status, headers) {
@@ -153,14 +150,7 @@ impl Model<'_> {
             .json::<Completion>()
             .await
             .context("decode Groq response")?;
-        info!(
-            model = self.name,
-            input_tokens = result.usage.prompt_tokens,
-            output_tokens = result.usage.completion_tokens,
-            finish_reason = ?result.choices.first().map(|choice| &choice.finish_reason),
-            "Groq response"
-        );
-        Ok(Some(result))
+        content(result, metrics)
     }
 
     fn delay(&self, tokens: u64, now: Instant) -> Duration {
@@ -185,13 +175,59 @@ fn retry_delay(status: StatusCode, headers: &HeaderMap) -> Option<Duration> {
     ))
 }
 
-pub struct Groq<'a, F> {
-    send: F,
+pub struct Groq<'a> {
+    transport: Transport<'a>,
     models: Vec<Model<'a>>,
 }
 
-impl<'a, F: AsyncFnMut(&Value) -> reqwest::Result<Response>> Groq<'a, F> {
-    pub fn new(names: impl IntoIterator<Item = &'a str>, send: F) -> Self {
+enum Transport<'a> {
+    Http(Client, &'a str),
+    #[cfg(test)]
+    Replay(std::vec::IntoIter<Response>),
+}
+
+impl Transport<'_> {
+    async fn send(&mut self, body: &Value) -> AnyResult<Response> {
+        match self {
+            Self::Http(client, key) => client
+                .post(ENDPOINT)
+                .bearer_auth(key)
+                .json(body)
+                .send()
+                .await
+                .context("send Groq request"),
+            #[cfg(test)]
+            Self::Replay(replies) => Ok(replies
+                .next()
+                .unwrap_or_else(|| unreachable!("unexpected Groq request"))),
+        }
+    }
+}
+
+impl<'a> Groq<'a> {
+    pub fn new(llm: &'a Llm) -> AnyResult<Self> {
+        let client = Client::builder()
+            .timeout(Duration::from_secs(45))
+            .build()
+            .context("build Groq client")?;
+        let names = std::iter::once(&llm.model)
+            .chain(&llm.fallbacks)
+            .map(String::as_str);
+        Ok(Self::with_models(
+            names,
+            Transport::Http(client, llm.key.expose()),
+        ))
+    }
+
+    #[cfg(test)]
+    pub(super) fn replay(names: &[&'a str], replies: impl Into<Vec<Response>>) -> Self {
+        Self::with_models(
+            names.iter().copied(),
+            Transport::Replay(replies.into().into_iter()),
+        )
+    }
+
+    fn with_models(names: impl IntoIterator<Item = &'a str>, transport: Transport<'a>) -> Self {
         let mut models = Vec::<Model>::new();
         for name in names {
             if !models.iter().any(|model| model.name == name) {
@@ -202,18 +238,18 @@ impl<'a, F: AsyncFnMut(&Value) -> reqwest::Result<Response>> Groq<'a, F> {
                 });
             }
         }
-        Self { send, models }
+        Self { transport, models }
     }
 
     /// None means a model hit a size limit and no fallback succeeded.
-    pub async fn run<T>(
+    pub(super) async fn run<T>(
         &mut self,
         stage: Stage,
         input: &str,
         metrics: &mut RunMetrics,
         parse: impl Fn(&str) -> AnyResult<T>,
     ) -> AnyResult<Option<T>> {
-        let request = stage.request(input);
+        let mut request = stage.request(input);
         // Approximate English input, including prompt and schema, plus output headroom.
         let input_tokens = u64::try_from(request.to_string().len())?.div_ceil(3);
         let mut pending: Vec<_> = self
@@ -254,11 +290,10 @@ impl<'a, F: AsyncFnMut(&Value) -> reqwest::Result<Response>> Groq<'a, F> {
                 metrics.fallbacks += 1;
             }
 
-            let body = stage.for_model(request.clone(), model.name);
-            let response = (self.send)(&body).await;
-            let result = match model.response(response).await {
-                Ok(Some(response)) => content(response, metrics),
-                Ok(None) => Ok(None),
+            stage.set_model(&mut request, model.name);
+            let response = self.transport.send(&request).await;
+            let text = match model.response(response, metrics).await {
+                Ok(response) => response,
                 Err(error) => {
                     warn!(model = model.name, %error, "Groq call failed");
                     if !retry && model.ready > now + delay {
@@ -267,21 +302,19 @@ impl<'a, F: AsyncFnMut(&Value) -> reqwest::Result<Response>> Groq<'a, F> {
                     continue;
                 }
             };
-            let decode = |text: String| {
-                tracing::debug!(target: "artifact", model = model.name, input, output = %text, "llm_call");
-                parse(&text)
+            let Some(text) = text else {
+                oversized = true;
+                warn!(
+                    model = model.name,
+                    ?stage,
+                    "Groq input or output limit reached"
+                );
+                continue;
             };
-            match result.and_then(|text| text.map(decode).transpose()) {
-                Ok(Some(value)) => return Ok(Some(value)),
-                Ok(None) => {
-                    oversized = true;
-                    warn!(
-                        model = model.name,
-                        ?stage,
-                        "Groq input or output limit reached"
-                    );
-                }
-                Err(error) => warn!(model = model.name, %error, "invalid Groq completion"),
+            debug!(target: "artifact", model = model.name, input, output = %text, "llm_call");
+            match parse(&text) {
+                Ok(value) => return Ok(Some(value)),
+                Err(error) => warn!(model = model.name, %error, "invalid Groq payload"),
             }
         }
         if oversized {

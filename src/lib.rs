@@ -1,13 +1,16 @@
 pub mod artifacts;
 pub mod config;
 pub mod db;
-mod llm;
-mod logging;
+pub mod llm;
 pub mod matching;
 pub mod models;
-mod news;
+pub mod news;
 pub mod report;
-pub mod scrape;
 mod validation;
 
-pub use logging::init;
+fn prefix(text: &str, chars: usize) -> &str {
+    text.char_indices()
+        .nth(chars)
+        .and_then(|(end, _)| text.get(..end))
+        .unwrap_or(text)
+}

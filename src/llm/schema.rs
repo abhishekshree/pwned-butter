@@ -1,6 +1,9 @@
-use anyhow::{Context, Result as AnyResult};
+use std::collections::BTreeSet;
+
+use anyhow::{Context, Result as AnyResult, ensure};
+use serde::Deserialize;
 use serde_json::{Value, json};
-use strum::{IntoEnumIterator, VariantNames};
+use strum::VariantNames;
 
 use crate::models::{ActionType, CoveredCity, LlmAction, OutletType};
 
@@ -15,12 +18,11 @@ fn object(properties: &Value) -> Value {
 pub fn extraction() -> Value {
     let nullable = json!({"anyOf": [{"type": "string"}, {"type": "null"}]});
     let strings = json!({"type":"array","items":{"type":"string"}});
-    let cities: Vec<_> = CoveredCity::iter().map(CoveredCity::as_str).collect();
     let action = object(&json!({
         "sourceIndex": {"type": "integer", "minimum": 0},
         "establishment": {"type":"string"},
         "area": nullable,
-        "city": {"anyOf":[{"type":"string","enum":cities},{"type":"null"}]},
+        "city": {"anyOf":[{"type":"string","enum":CoveredCity::VARIANTS},{"type":"null"}]},
         "brand": nullable,
         "operator": nullable,
         "outletType": {"anyOf":[{"type":"string","enum":OutletType::VARIANTS},{"type":"null"}]},
@@ -39,7 +41,7 @@ pub fn triage() -> Value {
     object(&json!({"indices":{"type":"array","items":{"type":"integer","minimum":0}}}))
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ActionsResponse {
     actions: Vec<LlmAction>,
@@ -49,6 +51,19 @@ pub fn parse_actions(text: &str) -> AnyResult<Vec<LlmAction>> {
     let response: ActionsResponse =
         serde_json::from_str(text).context("invalid extraction actions response")?;
     Ok(response.actions)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TriageResponse {
+    indices: BTreeSet<usize>,
+}
+
+pub fn parse_verdicts(text: &str, count: usize) -> AnyResult<BTreeSet<usize>> {
+    let TriageResponse { indices } =
+        serde_json::from_str(text).context("invalid triage indices")?;
+    ensure!(indices.iter().all(|&i| i < count), "unknown triage source");
+    Ok(indices)
 }
 
 #[cfg(test)]

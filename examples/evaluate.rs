@@ -1,6 +1,6 @@
 //! Score saved model outputs against a small, offline-labelled corpus.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -33,7 +33,7 @@ struct Prediction {
     actions: Vec<LlmAction>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Default)]
 struct Counts {
     true_positive: usize,
     false_positive: usize,
@@ -41,22 +41,18 @@ struct Counts {
 }
 
 impl Counts {
-    fn precision(self) -> Option<f64> {
-        ratio(self.true_positive, self.true_positive + self.false_positive)
+    fn summary(&self) -> serde_json::Value {
+        let ratio = |other| {
+            let total = u32::try_from(self.true_positive + other).ok()?;
+            let hits = u32::try_from(self.true_positive).ok()?;
+            (total > 0).then(|| f64::from(hits) / f64::from(total))
+        };
+        serde_json::json!({
+            "truePositive": self.true_positive, "falsePositive": self.false_positive,
+            "falseNegative": self.false_negative, "precision": ratio(self.false_positive),
+            "recall": ratio(self.false_negative),
+        })
     }
-
-    fn recall(self) -> Option<f64> {
-        ratio(self.true_positive, self.true_positive + self.false_negative)
-    }
-}
-
-fn ratio(numerator: usize, denominator: usize) -> Option<f64> {
-    if denominator == 0 {
-        return None;
-    }
-    let numerator = f64::from(u32::try_from(numerator).ok()?);
-    let denominator = f64::from(u32::try_from(denominator).ok()?);
-    Some(numerator / denominator)
 }
 
 fn main() -> AnyResult<()> {
@@ -85,24 +81,19 @@ fn evaluate(corpus: &Corpus, predictions: &Predictions) -> AnyResult<serde_json:
             bail!("duplicate prediction for case {}", prediction.case_id);
         }
     }
-    let known_ids: HashSet<_> = corpus.cases.iter().map(|case| case.id.as_str()).collect();
-    if by_id.len() != known_ids.len() || by_id.keys().any(|id| !known_ids.contains(id)) {
-        bail!("predictions must contain exactly one entry for every corpus case");
-    }
-
-    let mut action_counts = Counts {
-        true_positive: 0,
-        false_positive: 0,
-        false_negative: 0,
-    };
-    let mut triage_counts = action_counts;
+    anyhow::ensure!(
+        by_id.len() == corpus.cases.len(),
+        "expected one prediction per case"
+    );
+    let mut action_counts = Counts::default();
+    let mut triage_counts = Counts::default();
     let mut invalid_predictions = 0;
     let mut case_results = Vec::with_capacity(corpus.cases.len());
 
     for case in &corpus.cases {
         let prediction = by_id
-            .get(case.id.as_str())
-            .context("validated prediction case disappeared")?;
+            .remove(case.id.as_str())
+            .with_context(|| format!("missing prediction for {}", case.id))?;
         let mut expected = case
             .expected
             .iter()
@@ -121,54 +112,38 @@ fn evaluate(corpus: &Corpus, predictions: &Predictions) -> AnyResult<serde_json:
         }
 
         let mut case_invalid = 0;
-        let mut case_true_positive = 0;
-        let mut case_false_positive = 0;
+        let mut matches = 0;
         for action in &prediction.actions {
             let Ok(Some(candidate)) = Candidate::try_new(action.clone(), &case.article) else {
-                invalid_predictions += 1;
                 case_invalid += 1;
-                action_counts.false_positive += 1;
-                case_false_positive += 1;
                 continue;
             };
-            let found = expected
+            if let Some(index) = expected
                 .iter()
-                .position(|gold| same_action(gold, &candidate));
-            if let Some(index) = found {
+                .position(|gold| same_action(gold, &candidate))
+            {
                 expected.remove(index);
-                action_counts.true_positive += 1;
-                case_true_positive += 1;
-            } else {
-                action_counts.false_positive += 1;
-                case_false_positive += 1;
+                matches += 1;
             }
         }
+        let extras = prediction.actions.len() - matches;
+        invalid_predictions += case_invalid;
+        action_counts.true_positive += matches;
+        action_counts.false_positive += extras;
         action_counts.false_negative += expected.len();
         case_results.push(serde_json::json!({
             "caseId": case.id,
             "expectedActionsMissed": expected.len(),
-            "validMatches": case_true_positive,
-            "extraOrRejectedActions": case_false_positive,
+            "validMatches": matches,
+            "extraOrRejectedActions": extras,
             "rejectedByRustValidation": case_invalid,
         }));
     }
 
     Ok(serde_json::json!({
         "cases": case_results,
-        "actionExtraction": {
-            "truePositive": action_counts.true_positive,
-            "falsePositive": action_counts.false_positive,
-            "falseNegative": action_counts.false_negative,
-            "precision": action_counts.precision(),
-            "recall": action_counts.recall(),
-        },
-        "triage": {
-            "truePositive": triage_counts.true_positive,
-            "falsePositive": triage_counts.false_positive,
-            "falseNegative": triage_counts.false_negative,
-            "precision": triage_counts.precision(),
-            "recall": triage_counts.recall(),
-        },
+        "actionExtraction": action_counts.summary(),
+        "triage": triage_counts.summary(),
         "rejectedByRustValidation": invalid_predictions,
     }))
 }

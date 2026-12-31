@@ -66,3 +66,24 @@ fn unknown_or_duplicate_prediction_ids_are_rejected() {
     predictions.cases[1].case_id = predictions.cases[0].case_id.clone();
     assert!(evaluate(&corpus, &predictions).is_err());
 }
+
+#[test]
+fn duplicate_and_invalid_actions_each_count_as_one_false_positive() {
+    let corpus = corpus();
+    let mut predictions = empty_predictions(&corpus);
+    let (label, prediction) = corpus
+        .cases
+        .iter()
+        .zip(&mut predictions.cases)
+        .find_map(|(case, prediction)| Some((case.expected.first()?, prediction)))
+        .expect("corpus needs a positive example");
+    let mut invalid = label.clone();
+    invalid.establishment.clear();
+    prediction.triaged = true;
+    prediction.actions = vec![label.clone(), label.clone(), invalid];
+
+    let result = evaluate(&corpus, &predictions).expect("mixed predictions should score");
+    assert_eq!(result["actionExtraction"]["truePositive"], 1);
+    assert_eq!(result["actionExtraction"]["falsePositive"], 2);
+    assert_eq!(result["rejectedByRustValidation"], 1);
+}

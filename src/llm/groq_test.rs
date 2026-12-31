@@ -2,24 +2,21 @@ use super::*;
 
 #[test]
 fn strict_requests_use_model_specific_reasoning() {
-    let request = Stage::Triage.request("[]");
-    let primary = Stage::Triage.for_model(request.clone(), "qwen/qwen3.8-27b");
-    assert_eq!(
-        Stage::Extraction.for_model(Stage::Extraction.request("[]"), "openai/gpt-oss-120b")["max_completion_tokens"],
-        3328
-    );
-    assert_eq!(primary["reasoning_effort"], "none");
-    assert_eq!(primary["response_format"]["json_schema"]["strict"], true);
-    assert_eq!(
-        Stage::Triage.for_model(request.clone(), "openai/gpt-oss-120b")["reasoning_effort"],
-        "low"
-    );
+    let mut body = Stage::Triage.request("[]");
+    Stage::Triage.set_model(&mut body, "qwen/qwen3.8-27b");
+    assert_eq!(body["reasoning_effort"], "none");
+    assert_eq!(body["max_completion_tokens"], 256);
+    assert_eq!(body["response_format"]["json_schema"]["strict"], true);
+    Stage::Triage.set_model(&mut body, "openai/gpt-oss-120b");
+    assert_eq!(body["reasoning_effort"], "low");
+    assert_eq!(body["max_completion_tokens"], 960);
+    Stage::Triage.set_model(&mut body, "custom");
     assert!(
-        Stage::Triage
-            .for_model(request, "custom")
-            .get("reasoning_effort")
-            .is_none()
+        body.get("reasoning_effort").is_none(),
+        "fallback inherited reasoning settings"
     );
+    assert_eq!(Stage::Extraction.limit("openai/gpt-oss-120b"), 3328);
+    assert_eq!(Stage::Extraction.limit("qwen/qwen3.8-27b"), 960);
 }
 
 #[test]

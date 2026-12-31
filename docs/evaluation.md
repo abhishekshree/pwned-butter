@@ -1,15 +1,6 @@
-# Offline extraction evaluation
+# Offline evaluation
 
-`examples/evaluation/cases.json` is a small labelled seed set based on the
-December 31 review. It covers a suspension and reopening, a retrospective
-fine, a requested inspection, two roundup articles, and a reopening with no
-confirmed action date. Its article snippets summarize reviewed evidence; they
-are not copied article bodies. This set is useful for checking the evaluation
-path and known failure modes, but it is too small and too condensed to rank
-models or compare prompts.
-
-The harness makes no provider calls. Save each model's triage decision and
-extracted actions in a JSON file with one entry per case:
+Copy [empty-predictions.json](../examples/evaluation/empty-predictions.json) to `predictions.json`. Fill in every case, including those with no actions. Use source index 0 for each single-article case.
 
 ```json
 {
@@ -32,21 +23,10 @@ extracted actions in a JSON file with one entry per case:
 }
 ```
 
-Include every `case_id`; cases with no predicted action still need an entry
-with `actions: []`. `examples/evaluation/empty-predictions.json` is a runnable
-zero-output baseline, not a model result. The harness uses the production `Candidate::try_new`
-validation and `EventKey` name matching, then reports action-level precision
-and recall, triage precision and recall, and actions rejected by Rust
-validation. Action matches require the same outlet, action type, and date.
-
-Run it with a locally saved prediction file:
-
-```bash
+```sh
 cargo run --offline --example evaluate -- predictions.json
 ```
 
-Before using the scores to choose a model or prompt, expand the labels to at
-least 30 to 50 full article texts. Include multi-outlet roundups, repeated
-coverage of the same order, uncertain dates, and cases with no qualifying
-action. Have a reviewer check each outlet, event date, action type, and source
-evidence. Keep the same labelled corpus and model parameters across runs.
+The evaluator uses production validation and name matching. It reports triage and action precision and recall, rejected records and per-case misses. A missing denominator gives `null`. The empty file template predicts nothing.
+
+The [cases](../examples/evaluation/cases.json) summarize known failures. Use a larger held-out set of full articles before ranking prompts or removing triage. Compare missed outlets, false positives and token usage on the same inputs.

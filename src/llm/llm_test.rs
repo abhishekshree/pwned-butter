@@ -1,4 +1,4 @@
-use reqwest::StatusCode;
+use reqwest::{Response, StatusCode};
 
 use super::*;
 
@@ -16,14 +16,8 @@ fn completion(text: &str) -> Response {
     http::Response::new(body.to_string()).into()
 }
 
-async fn replay(items: &[Article], replies: impl IntoIterator<Item = Response>) -> RunReport {
-    let mut replies = replies.into_iter();
-    let mut groq = Groq::new(["offline"], async |_| {
-        let Some(reply) = replies.next() else {
-            unreachable!("unexpected model call")
-        };
-        Ok(reply)
-    });
+async fn replay(items: &[Article], replies: impl Into<Vec<Response>>) -> RunReport {
+    let mut groq = Groq::replay(&["offline"], replies);
     groq.process(items).await
 }
 
@@ -39,13 +33,13 @@ fn article(title: &str) -> Article {
 
 #[tokio::test]
 async fn rate_limit_uses_ready_fallback() {
-    let mut groq = Groq::new(["primary", "fallback"], async |request| {
-        Ok(if request["model"] == "primary" {
-            status(StatusCode::TOO_MANY_REQUESTS)
-        } else {
-            completion(r#"{"indices":[]}"#)
-        })
-    });
+    let mut groq = Groq::replay(
+        &["primary", "fallback"],
+        [
+            status(StatusCode::TOO_MANY_REQUESTS),
+            completion(r#"{"indices":[]}"#),
+        ],
+    );
     let report = groq.process(&[article("irrelevant")]).await;
     assert_eq!(report.processed_urls, ["https://example.test/irrelevant"]);
     assert_eq!(report.metrics.fallbacks, 1);
@@ -74,6 +68,81 @@ async fn replay_split_keeps_valid_results_and_retries_only_failed_sources() {
     assert_eq!(
         report.candidates.first().map(|c| c.source_url.as_str()),
         Some("https://example.test/valid")
+    );
+}
+
+#[tokio::test]
+async fn malformed_action_retries_whole_batch_on_fallback() {
+    let items = [article("first"), article("second")];
+    let malformed = r#"{"actions":[
+        {"sourceIndex":0,"establishment":"Cafe Shree","city":"Mumbai","actionType":"inspection",
+         "actionDate":"2026-12-30","details":"Officials found spoiled food in the kitchen."},
+        {"sourceIndex":7,"establishment":"Cafe","actionType":"inspection"}
+    ]}"#;
+    let valid = r#"{"actions":[
+        {"sourceIndex":0,"establishment":"Cafe Shree","city":"Mumbai","actionType":"inspection",
+         "actionDate":"2026-12-30","details":"Officials found spoiled food in the kitchen."},
+        {"sourceIndex":1,"establishment":"Cafe India","city":"Pune","actionType":"sealing",
+         "actionDate":"2026-12-30","details":"Officials sealed the kitchen after finding pests."}
+    ]}"#;
+    let replies = [
+        completion(r#"{"indices":[0,1]}"#),
+        completion(malformed),
+        completion(valid),
+    ];
+    let mut groq = Groq::replay(&["primary", "fallback"], replies);
+    let report = groq.process(&items).await;
+
+    assert_eq!(report.candidates.len(), 2);
+    assert_eq!(
+        report
+            .candidates
+            .iter()
+            .map(|c| c.source_url.as_str())
+            .collect::<Vec<_>>(),
+        ["https://example.test/first", "https://example.test/second"]
+    );
+    assert_eq!(
+        report.processed_urls,
+        ["https://example.test/first", "https://example.test/second"]
+    );
+    assert_eq!(report.metrics.fallbacks, 1);
+    assert_eq!(report.metrics.extraction_failures, 0);
+}
+
+#[tokio::test]
+async fn failed_middle_chunk_leaves_only_its_urls_unprocessed() {
+    let items: Vec<_> = (0..12)
+        .map(|index| article(&format!("item{index}")))
+        .collect();
+    let action = |name: &str| {
+        format!(
+            r#"{{"actions":[{{"sourceIndex":0,"establishment":"{name}","city":"Mumbai",
+            "actionType":"inspection","actionDate":"2026-12-30",
+            "details":"Officials found spoiled food in the kitchen."}}]}}"#
+        )
+    };
+    let replies = [
+        completion(r#"{"indices":[0,1,2,3,4,5,6,7,8,9,10,11]}"#),
+        completion(&action("Cafe First")),
+        status(StatusCode::BAD_REQUEST),
+        completion(&action("Cafe Last")),
+    ];
+    let report = replay(&items, replies).await;
+
+    let processed: Vec<_> = (0..4)
+        .chain(8..12)
+        .map(|i| format!("https://example.test/item{i}"))
+        .collect();
+    assert_eq!(report.processed_urls, processed);
+    assert_eq!(report.metrics.extraction_failures, 1);
+    assert_eq!(
+        report
+            .candidates
+            .iter()
+            .map(|c| c.establishment.as_str())
+            .collect::<Vec<_>>(),
+        ["Cafe First", "Cafe Last"]
     );
 }
 
@@ -210,4 +279,29 @@ fn splitting_preserves_order_and_stops_at_one_source() {
     assert!(!split(&[1], &mut pending, &mut metrics));
     assert_eq!(pending.pop_front(), Some(&[2, 3][..]));
     assert_eq!(metrics.splits, 1);
+}
+
+#[tokio::test]
+async fn triage_continues_after_a_failed_chunk() {
+    let items: Vec<_> = (0..81).map(|id| article(&id.to_string())).collect();
+    let report = replay(
+        &items,
+        [
+            completion(r#"{"indices":[]}"#),
+            status(StatusCode::BAD_REQUEST),
+            completion(r#"{"indices":[0]}"#),
+            completion(r#"{"actions":[]}"#),
+        ],
+    )
+    .await;
+
+    assert_eq!(report.metrics.triage_failures, 1);
+    assert_eq!(report.metrics.selected, 1);
+    let expected: Vec<_> = items
+        .iter()
+        .take(40)
+        .chain(items.last())
+        .map(|item| &item.url)
+        .collect();
+    assert_eq!(report.processed_urls.iter().collect::<Vec<_>>(), expected);
 }

@@ -74,11 +74,7 @@ impl<'a> EventKey<'a> {
     /// Exact name or an appended locality.
     #[must_use]
     pub fn matches(&self, other: &Self) -> bool {
-        // A chain's outlets in different known cities are different events.
-        // Comparing the enum keeps "Mumbai" and "Mumbai Suburban" equal.
-        if let Some((a, b)) = self.city.zip(other.city)
-            && a != b
-        {
+        if self.city.zip(other.city).is_some_and(|(a, b)| a != b) {
             return false;
         }
         let (a, b) = (
@@ -92,7 +88,10 @@ impl<'a> EventKey<'a> {
         if !a.contains(' ') || !b.contains(' ') {
             return false;
         }
-        if a.replace(' ', "") == b.replace(' ', "") {
+        if a.bytes()
+            .filter(|&c| c != b' ')
+            .eq(b.bytes().filter(|&c| c != b' '))
+        {
             return true;
         }
         let without_possessive = |name: &str| {

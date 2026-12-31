@@ -50,7 +50,6 @@ jobs:
         timeout-minutes: 2
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
         run: ./target/release/migrate
 
       - name: Scrape and enrich

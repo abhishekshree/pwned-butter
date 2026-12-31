@@ -1,15 +1,16 @@
 use std::cmp::Reverse;
 use std::collections::HashSet;
+use std::hash::BuildHasher;
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result as AnyResult};
-use chrono::{DateTime, Utc};
+use chrono::DateTime;
 use futures_util::{StreamExt, stream};
 use rss::Channel;
 use scraper::{Html, Selector};
 use tokio::time::sleep;
-use tracing::{info, instrument, warn};
+use tracing::{instrument, warn};
 use urlencoding::encode;
 
 use crate::models::Article;
@@ -29,16 +30,17 @@ fn news_url(query: &str) -> String {
 
 // Bing wraps publisher links in apiclick.aspx; the real URL is its `url` param.
 fn article_url(link: &str) -> String {
-    let Ok(parsed) = reqwest::Url::parse(link) else {
-        return link.to_string();
-    };
-    if parsed.host_str() != Some("www.bing.com") || !parsed.path().ends_with("/apiclick.aspx") {
-        return link.to_string();
-    }
-    if let Some((_, target)) = parsed.query_pairs().find(|(key, _)| key == "url") {
-        return target.into_owned();
-    }
-    link.to_string()
+    reqwest::Url::parse(link)
+        .ok()
+        .filter(|url| {
+            url.host_str() == Some("www.bing.com") && url.path().ends_with("/apiclick.aspx")
+        })
+        .and_then(|url| {
+            url.query_pairs()
+                .find(|(key, _)| key == "url")
+                .map(|(_, value)| value.into_owned())
+        })
+        .unwrap_or_else(|| link.to_owned())
 }
 
 fn description_snippet(raw: &str) -> Option<String> {
@@ -46,21 +48,20 @@ fn description_snippet(raw: &str) -> Option<String> {
         .root_element()
         .text()
         .collect::<String>();
-    let text = text.trim().to_string();
-    (!text.is_empty()).then_some(text)
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
-/// One retry covers transient 503 storms; a sustained block shows up as seen=0.
+// Retry once for transient 503s.
 async fn fetch_feed(client: &reqwest::Client, url: &str) -> AnyResult<Vec<Article>> {
-    match fetch_feed_once(client, url).await {
-        Ok(items) => Ok(items),
-        Err(first) => {
-            sleep(Duration::from_secs(10)).await;
-            fetch_feed_once(client, url)
-                .await
-                .map_err(|second| second.context(format!("after retry; first: {first:#}")))
-        }
-    }
+    let first = match fetch_feed_once(client, url).await {
+        Ok(items) => return Ok(items),
+        Err(error) => error,
+    };
+    sleep(Duration::from_secs(10)).await;
+    fetch_feed_once(client, url)
+        .await
+        .with_context(|| format!("RSS retry failed after {first:#}"))
 }
 
 async fn fetch_feed_once(client: &reqwest::Client, url: &str) -> AnyResult<Vec<Article>> {
@@ -92,7 +93,7 @@ async fn fetch_feed_once(client: &reqwest::Client, url: &str) -> AnyResult<Vec<A
 #[instrument(skip(client))]
 pub async fn fetch_items(client: &reqwest::Client) -> AnyResult<Vec<Article>> {
     let queries = include_str!("queries.txt").lines();
-    let mut feeds = stream::iter(queries.clone())
+    let mut feeds = stream::iter(queries)
         .map(|query| async move { fetch_feed(client, &news_url(query)).await })
         .buffered(4);
     let mut items = Vec::new();
@@ -102,13 +103,11 @@ pub async fn fetch_items(client: &reqwest::Client) -> AnyResult<Vec<Article>> {
             Err(e) => warn!("rss query failed: {e}"),
         }
     }
-    let fetched = items.len();
     let mut seen = HashSet::new();
     items.retain(|item| seen.insert(item.url.clone()));
-    info!(
-        "rss: {fetched} hits from {} queries, {} distinct article URLs",
-        queries.count(),
-        items.len()
+    anyhow::ensure!(
+        !items.is_empty(),
+        "no articles seen; news fetch returned nothing"
     );
     Ok(items)
 }
@@ -153,14 +152,14 @@ fn enforcement_score(item: &Article) -> usize {
 
 fn select_for_enrichment(
     mut items: Vec<Article>,
-    seen: &HashSet<String>,
+    seen: &HashSet<String, impl BuildHasher>,
     max_items: usize,
 ) -> Vec<Article> {
     items.retain(|item| !seen.contains(&item.url));
     items.sort_by_cached_key(|item| {
         (
             Reverse(enforcement_score(item)),
-            Reverse(item.published.unwrap_or(DateTime::<Utc>::MIN_UTC)),
+            Reverse(item.published),
             item.url.clone(),
         )
     });
@@ -201,10 +200,12 @@ fn extract_snippet(document: &str) -> Option<String> {
             break;
         }
     }
-    if body.to_lowercase().starts_with("google news") {
+    if crate::prefix(&body, 11).eq_ignore_ascii_case("google news") {
         return None;
     }
-    (body.chars().count() >= 40).then(|| body.chars().take(12_000).collect())
+    body.chars().nth(39)?;
+    body.truncate(crate::prefix(&body, 12_000).len());
+    Some(body)
 }
 
 struct FetchedArticle {
@@ -253,7 +254,8 @@ fn fallback_snippet(item: &Article) -> Option<String> {
         .strip_prefix(item.title.trim())
         .unwrap_or(snippet)
         .trim();
-    (beyond_title.chars().count() >= 40).then(|| snippet.to_string())
+    beyond_title.chars().nth(39)?;
+    Some(snippet.to_owned())
 }
 
 fn canonical(item: &Article, fetched: Option<FetchedArticle>) -> (String, Option<String>) {
@@ -269,43 +271,31 @@ fn canonical(item: &Article, fetched: Option<FetchedArticle>) -> (String, Option
 pub async fn enrich(
     client: &reqwest::Client,
     items: Vec<Article>,
-    seen: &HashSet<String>,
+    seen: HashSet<String, impl BuildHasher>,
 ) -> AnyResult<Vec<Article>> {
-    let available = items.len();
-    let items = select_for_enrichment(items, seen, MAX_ITEMS);
-    info!(
-        "article enrichment: selected {}/{} highest-signal RSS items",
-        items.len(),
-        available
-    );
+    let items = select_for_enrichment(items, &seen, MAX_ITEMS);
     let results = stream::iter(items)
         .map(|item| async move {
             let result = fetch_article(client, &item.url).await;
             (item, result)
         })
-        .buffered(8)
-        .collect()
-        .await;
-    collect_articles(results, seen)
+        .buffered(8);
+    collect_articles(results, seen).await
 }
 
-fn collect_articles(
-    results: Vec<(Article, AnyResult<FetchedArticle>)>,
-    seen: &HashSet<String>,
+async fn collect_articles(
+    results: impl futures_util::Stream<Item = (Article, AnyResult<FetchedArticle>)>,
+    mut seen: HashSet<String, impl BuildHasher>,
 ) -> AnyResult<Vec<Article>> {
-    let mut out: Vec<Article> = Vec::with_capacity(results.len());
+    let mut results = std::pin::pin!(results);
+    let mut out = Vec::new();
     let mut unreadable = 0;
-    let mut urls: HashSet<String> = HashSet::new();
-    for (item, res) in results {
-        let fetched = match res {
-            Ok(fetched) => Some(fetched),
-            Err(e) => {
-                warn!("article fetch failed ({}): {e}", item.url);
-                None
-            }
-        };
+    while let Some((item, res)) = results.next().await {
+        let fetched = res
+            .inspect_err(|error| warn!(url = %item.url, %error, "article fetch failed"))
+            .ok();
         let (url, snippet) = canonical(&item, fetched);
-        if urls.contains(&url) || seen.contains(&url) {
+        if seen.contains(&url) {
             continue;
         }
         if snippet.is_none() {
@@ -313,7 +303,7 @@ fn collect_articles(
             warn!("skipping headline-only article ({})", item.url);
             continue;
         }
-        urls.insert(url.clone());
+        seen.insert(url.clone());
         out.push(Article {
             url,
             snippet,
@@ -324,7 +314,7 @@ fn collect_articles(
         unreadable == 0 || !out.is_empty(),
         "no usable article text for {unreadable} unseen stories"
     );
-    out.sort_by_key(|item| Reverse(item.published.unwrap_or(DateTime::<Utc>::MIN_UTC)));
+    out.sort_by_key(|item| Reverse(item.published));
     Ok(out)
 }
 

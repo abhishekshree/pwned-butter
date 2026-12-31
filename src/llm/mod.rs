@@ -1,6 +1,5 @@
 mod extract;
 mod groq;
 mod schema;
-mod triage;
 
-pub use extract::extract;
+pub use groq::Groq;
