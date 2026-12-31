@@ -1,0 +1,39 @@
+{
+  "cases": [
+    {
+      "case_id": "torii-suspension-order",
+      "triaged": false,
+      "actions": []
+    },
+    {
+      "case_id": "torii-reopening",
+      "triaged": false,
+      "actions": []
+    },
+    {
+      "case_id": "mumbai-university-canteen-fine",
+      "triaged": false,
+      "actions": []
+    },
+    {
+      "case_id": "blinkit-inspection-request",
+      "triaged": false,
+      "actions": []
+    },
+    {
+      "case_id": "december-21-roundup",
+      "triaged": false,
+      "actions": []
+    },
+    {
+      "case_id": "december-23-roundup",
+      "triaged": false,
+      "actions": []
+    },
+    {
+      "case_id": "scarlett-house-reopen-date-unknown",
+      "triaged": false,
+      "actions": []
+    }
+  ]
+}

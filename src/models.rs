@@ -37,7 +37,7 @@ pub enum OutletType {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LlmAction {
     pub establishment: String,
     #[serde(default)]

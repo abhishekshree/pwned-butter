@@ -3,6 +3,8 @@ use thiserror::Error;
 /// An expected rejection, distinct from operational failures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum Rejection {
+    #[error("no city named")]
+    NoCity,
     #[error("city is outside the covered area")]
     OutOfScopeCity,
     #[error("no establishment named")]

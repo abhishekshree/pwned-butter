@@ -4,9 +4,16 @@ use serde_json::{Value, json};
 pub struct RunMetrics {
     pub triage_calls: usize,
     pub extraction_calls: usize,
+    pub selected: usize,
+    pub input_tokens: usize,
+    pub output_tokens: usize,
+    pub fallbacks: usize,
+    pub retries: usize,
+    pub splits: usize,
     pub triage_failures: usize,
     pub extraction_failures: usize,
     pub rejected: usize,
+    pub retry_urls: Vec<String>,
 }
 
 impl RunMetrics {
@@ -34,9 +41,16 @@ impl RunReport {
             "actions_skipped": self.actions_skipped,
             "triage_calls": self.metrics.triage_calls,
             "extraction_calls": self.metrics.extraction_calls,
+            "selected": self.metrics.selected,
+            "input_tokens": self.metrics.input_tokens,
+            "output_tokens": self.metrics.output_tokens,
+            "fallbacks": self.metrics.fallbacks,
+            "retries": self.metrics.retries,
+            "splits": self.metrics.splits,
             "triage_failures": self.metrics.triage_failures,
             "extraction_failures": self.metrics.extraction_failures,
             "rejected": self.metrics.rejected,
+            "retry_urls": self.metrics.retry_urls,
             "degraded": self.degraded,
         })
     }

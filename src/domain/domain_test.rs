@@ -131,3 +131,67 @@ fn keeps_inspection_without_violations_when_detailed() {
     };
     assert!(Candidate::try_new(action, &article()).is_ok());
 }
+
+#[test]
+fn candidate_normalizes_and_bounds_llm_fields() {
+    let action = LlmAction {
+        establishment: format!(" {} ", "X".repeat(205)),
+        area: Some(format!(" {} ", "A".repeat(125))),
+        city: Some("Mumbai".into()),
+        brand: Some(" Brand ".into()),
+        operator: Some("O".repeat(205)),
+        action_date: Some("2026-08-11".into()),
+        violations: vec![
+            "  issue  ".into(),
+            "v".repeat(305),
+            String::new(),
+            "v2".into(),
+            "v3".into(),
+            "v4".into(),
+            "v5".into(),
+            "v6".into(),
+        ],
+        fssai_number: Some("1".repeat(70)),
+        details: Some("d".repeat(2005)),
+        platforms: vec![
+            " Swiggy ".into(),
+            " ".into(),
+            "Blinkit".into(),
+            "Zomato".into(),
+            "Zepto".into(),
+            "Dunzo".into(),
+            "Uber Eats".into(),
+            "Extra".into(),
+        ],
+        ..Default::default()
+    };
+
+    let candidate = Candidate::try_new(action, &article()).expect("valid normalized candidate");
+
+    assert_eq!(candidate.establishment, "X".repeat(200));
+    assert_eq!(candidate.area.as_deref(), Some("A".repeat(120).as_str()));
+    assert_eq!(candidate.brand.as_deref(), Some("Brand"));
+    assert_eq!(
+        candidate.operator.as_deref(),
+        Some("O".repeat(200).as_str())
+    );
+    assert_eq!(
+        candidate.violations,
+        vec![
+            "issue".to_string(),
+            "v".repeat(300),
+            "v2".to_string(),
+            "v3".to_string(),
+            "v4".to_string(),
+        ]
+    );
+    assert_eq!(
+        candidate.fssai_number.as_deref(),
+        Some("1".repeat(64).as_str())
+    );
+    assert_eq!(candidate.details.as_deref().map(str::len), Some(2000));
+    assert_eq!(
+        candidate.platforms,
+        vec!["swiggy", "blinkit", "zomato", "zepto", "dunzo", "uber eats"]
+    );
+}

@@ -22,10 +22,17 @@ pub async fn pool(config: &Config) -> AnyResult<PgPool> {
 }
 
 pub(crate) async fn seen_urls(pool: &PgPool, cutoff: DateTime<Utc>) -> AnyResult<HashSet<String>> {
-    // Older runs only recorded URLs for articles that produced actions.
+    // Give an incomplete source one more attempt within the seen window,
+    // even if another outlet from the same roundup was already inserted.
     Ok(sqlx::query_scalar::<_, String>(
-        "SELECT source_url FROM actions WHERE created_at > $1
-             UNION ALL
+        "WITH retries AS (
+             SELECT jsonb_array_elements_text(details->'retry_urls') AS url
+             FROM fetch_runs WHERE started_at > $1
+         )
+         SELECT source_url FROM actions WHERE created_at > $1
+         EXCEPT SELECT url FROM retries
+         UNION SELECT url FROM retries GROUP BY url HAVING count(*) >= 2
+         UNION
              SELECT jsonb_array_elements_text(details->'processed_urls')
              FROM fetch_runs WHERE started_at > $1",
     )

@@ -11,7 +11,7 @@ The FDA publishes no machine-readable list, so a scheduled job builds the record
 
 ## How it works
 
-GitHub Actions schedules the scraper at 06:00 UTC. Bing News RSS has no fixed lookback here. The scraper filters recent URLs before ranking up to 100 stories, checks redirects, then sends headlines to Groq. Extraction gets up to four articles per batch. It requires an action date. An undated story can be missed.
+GitHub Actions schedules the scraper at 06:17 UTC. Bing News RSS has no fixed lookback here. The scraper filters recent URLs before ranking up to 100 stories, checks redirects, then sends headlines and short excerpts to Groq. Extraction gets up to four articles per batch. It requires an action date. An undated story can be missed.
 
 A report is evidence for an event. Multiple reports can describe one suspension. A reopening is a separate event. The current matcher compares outlet name and city, then checks the same action within ten days or different non-reopening labels on the same day. It can still confuse branches or miss aliases.
 
@@ -42,7 +42,11 @@ cargo run --bin local_scrape
 
 Use a Groq free plan key for `GROQ_API_KEY`. The default order is Qwen then GPT-OSS, configurable via `GROQ_MODEL` and `GROQ_FALLBACKS`. Check [free plan limits](https://console.groq.com/docs/rate-limits) before changing models. The scraper cannot enforce account billing settings.
 
-Each triage call takes up to 40 headlines. Extraction shares 9,000 characters of article text across up to four stories. These caps reduce token use but cannot guarantee a batch fits. Failed batches remain eligible on later runs while their URLs are in the feed.
+Triage takes up to 40 headlines with 240-character excerpts. Extraction reads up to four stories and keeps the beginning and end of long snippets. Both stages use strict JSON schemas. Custom models must support strict structured outputs.
+
+The scraper estimates token use, checks Groq's remaining budget and prefers a ready model over waiting. It retries transient failures once per model and splits oversized batches. A failed batch leaves its URLs eligible and fails the job after saving valid results. Incomplete records get one more chance within 21 days if the story appears again.
+
+The Actions summary shows stage times, token counts, retries, rejected records and failed batches. Set the HEALTHCHECKS_PING_URL secret and configure a daily check with notifications to catch failed or missing runs. See [offline evaluation](docs/evaluation.md) for quality checks.
 
 Tests (what CI runs) via [cargo-nextest](https://nexte.st):
 

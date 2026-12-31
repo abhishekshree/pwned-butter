@@ -1,5 +1,6 @@
 mod extract;
-mod genai;
+mod groq;
+mod schema;
 mod triage;
 
 pub(crate) use extract::extract;

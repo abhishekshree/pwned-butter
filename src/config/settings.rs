@@ -4,8 +4,7 @@ use anyhow::{Context, Result as AnyResult, bail};
 
 use super::SecretString;
 
-/// gpt-oss is a reasoning model: on Groq's free tier it spends its token budget
-/// thinking and returns no text, so the non-reasoning model leads.
+/// Qwen supports reasoning, but Groq disables it by default on this model.
 pub(crate) const DEFAULT_GROQ_MODEL: &str = "qwen/qwen3.8-27b";
 pub(crate) const DEFAULT_GROQ_FALLBACKS: &[&str] = &["openai/gpt-oss-120b"];
 

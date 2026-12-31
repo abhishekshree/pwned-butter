@@ -93,9 +93,9 @@ impl Candidate {
     /// Unknown outlet codes become `None` because the DB column is nullable.
     pub fn try_new(action: LlmAction, article: &Article) -> Result<Self, Rejection> {
         let establishment =
-            nonempty(Some(action.establishment.as_str())).ok_or(Rejection::NoEstablishment)?;
-        let city = CoveredCity::parse(action.city.as_deref().unwrap_or(""))
-            .ok_or(Rejection::OutOfScopeCity)?;
+            bounded_field(Some(&action.establishment), 200).ok_or(Rejection::NoEstablishment)?;
+        let city = bounded_field(action.city.as_deref(), 120).ok_or(Rejection::NoCity)?;
+        let city = CoveredCity::parse(&city).ok_or(Rejection::OutOfScopeCity)?;
         let action_date = action
             .action_date
             .as_deref()
@@ -107,7 +107,7 @@ impl Candidate {
                 })
             })
             .ok_or(Rejection::NoActionDate)?;
-        let details = nonempty(action.details.as_deref());
+        let details = bounded_field(action.details.as_deref(), 2000);
 
         let config = &rules().quality;
         let lower = establishment.to_lowercase();
@@ -139,23 +139,35 @@ impl Candidate {
 
         Ok(Self {
             establishment,
-            area: nonempty(action.area.as_deref()),
+            area: bounded_field(action.area.as_deref(), 120),
             city,
-            brand: nonempty(action.brand.as_deref()),
-            operator: nonempty(action.operator.as_deref()),
+            brand: bounded_field(action.brand.as_deref(), 120),
+            operator: bounded_field(action.operator.as_deref(), 200),
             outlet_type: action
                 .outlet_type
                 .as_deref()
                 .and_then(|raw| raw.trim().parse::<OutletType>().ok()),
             action_type: action.action_type,
             action_date,
-            violations: action.violations,
+            violations: action
+                .violations
+                .into_iter()
+                .map(|value| value.trim().chars().take(300).collect::<String>())
+                .filter(|value| !value.is_empty())
+                .take(5)
+                .collect(),
             compliance_score: action
                 .compliance_score
                 .filter(|score| (0..=100).contains(score)),
-            fssai_number: nonempty(action.fssai_number.as_deref()),
+            fssai_number: bounded_field(action.fssai_number.as_deref(), 64),
             details,
-            platforms: action.platforms,
+            platforms: action
+                .platforms
+                .into_iter()
+                .map(|value| value.trim().to_lowercase())
+                .filter(|value| !value.is_empty())
+                .take(6)
+                .collect(),
             source_url: article.url.clone(),
             source_publisher: nonempty(article.source.as_deref()),
             source_headline: Some(article.title.clone()),
@@ -170,12 +182,15 @@ fn nonempty(v: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Dedup key for a name: lowercase, accent-free, punctuation collapsed to spaces.
-///
-/// The same "é" can be stored as one code point or as "e" plus a combining
-/// accent, and a report may drop the accent entirely. Folding both to "e"
-/// keeps those three spellings on the same key. Apostrophes are dropped so
-/// "Bhavan's" and "Bhavans" also land on it.
+fn bounded_field(value: Option<&str>, max: usize) -> Option<String> {
+    let mut value = nonempty(value)?;
+    if let Some((end, _)) = value.char_indices().nth(max) {
+        value.truncate(end);
+        value.truncate(value.trim_end().len());
+    }
+    Some(value)
+}
+
 fn normalize_name(name: &str) -> String {
     name.to_lowercase()
         .replace('&', " and ")

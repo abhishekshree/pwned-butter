@@ -1,0 +1,206 @@
+{
+  "cases": [
+    {
+      "id": "torii-suspension-order",
+      "article": {
+        "title": "Gauri Khan's Khar restaurant Torii moves Bombay HC against FDA licence suspension",
+        "url": "https://economictimes.indiatimes.com/news/new-updates/gauri-khans-khar-restaurant-torii-moves-bombay-hc-against-fda-licence-suspension-tukaram-mundhe-defends-action/articleshow/136672072.cms",
+        "source": "The Economic Times",
+        "published": null,
+        "snippet": "Review finding: the suspension order was dated December 9, 2026."
+      },
+      "expected": [
+        {
+          "establishment": "Torii",
+          "city": "Mumbai",
+          "actionDate": "2026-12-09",
+          "actionType": "licence_suspension",
+          "details": "The FDA suspended Torii's licence on December 9, 2026.",
+          "sourceIndex": 0
+        }
+      ]
+    },
+    {
+      "id": "torii-reopening",
+      "article": {
+        "title": "Gauri Khan's Torii: 95 percent, Tukaram Mundhe, FDA reinspection reopens",
+        "url": "https://indianexpress.com/article/cities/mumbai/gauri-khan-torii-95-percent-tukaram-mundhe-fda-reinspection-reopens-11018125/",
+        "source": "The Indian Express",
+        "published": null,
+        "snippet": "Review finding: Torii reopened on December 23 after the FDA suspension."
+      },
+      "expected": [
+        {
+          "establishment": "Torii",
+          "city": "Mumbai",
+          "actionDate": "2026-12-23",
+          "actionType": "reopened",
+          "details": "Torii reopened on December 23, 2026, after the FDA suspension.",
+          "sourceIndex": 0
+        }
+      ]
+    },
+    {
+      "id": "mumbai-university-canteen-fine",
+      "article": {
+        "title": "Tukaram Mundhe, FDA, Mumbai University, NSCI, British Brewing Company, garbage",
+        "url": "https://indianexpress.com/article/cities/mumbai/tukaram-mundhe-fda-mumbai-university-nsci-british-brewing-company-garbage-10975371/",
+        "source": "The Indian Express",
+        "published": null,
+        "snippet": "Review finding: the report concerned a Mumbai University canteen fine and did not establish a suspension."
+      },
+      "expected": []
+    },
+    {
+      "id": "blinkit-inspection-request",
+      "article": {
+        "title": "Rat allegedly spotted inside ice cream freezer at Blinkit store in Kalyan, sparks food safety concerns",
+        "url": "https://economictimes.indiatimes.com/news/new-updates/rat-allegedly-spotted-inside-ice-cream-freezer-at-blinkit-store-in-kalyan-sparks-food-safety-concerns/articleshow/133270176.cms",
+        "source": "The Economic Times",
+        "published": null,
+        "snippet": "Review finding: the report described a request for inspection, not a completed FDA action."
+      },
+      "expected": []
+    },
+    {
+      "id": "december-21-roundup",
+      "article": {
+        "title": "FDA suspends six Mumbai licences, Zepto's Borivali facility over food safety violations",
+        "url": "https://www.freepressjournal.in/mumbai/fda-suspends-licences-of-six-hotels-and-restaurants-zeptos-borivali-facility-over-food-safety-violations",
+        "source": "Free Press Journal",
+        "published": null,
+        "snippet": "Review finding: seven named outlets were recorded, including the two already in the database and five missed outlets: Anwar Hasmat Restaurant (Chakala), Mini Flora Chinese Corner (Andheri East), Ameya Hotel (Bandra East), Gujarat Hindu Hotel (Vile Parle), and Zepto Limited (Shimpoli Road, Borivali West)."
+      },
+      "expected": [
+        {
+          "establishment": "Santosham Pure Veg",
+          "city": "Mumbai",
+          "actionDate": "2026-12-21",
+          "actionType": "licence_suspension",
+          "details": "The FDA suspended the outlet's licence on December 21, 2026; individual findings were not disclosed.",
+          "sourceIndex": 0
+        },
+        {
+          "establishment": "Cafe Gulshan",
+          "city": "Mumbai",
+          "actionDate": "2026-12-21",
+          "actionType": "licence_suspension",
+          "details": "The FDA suspended the outlet's licence on December 21, 2026; individual findings were not disclosed.",
+          "sourceIndex": 0
+        },
+        {
+          "establishment": "Anwar Hasmat Restaurant",
+          "area": "Chakala",
+          "city": "Mumbai",
+          "actionDate": "2026-12-21",
+          "actionType": "licence_suspension",
+          "details": "The FDA suspended the outlet's licence on December 21, 2026; individual findings were not disclosed.",
+          "sourceIndex": 0
+        },
+        {
+          "establishment": "Mini Flora Chinese Corner",
+          "area": "Andheri East",
+          "city": "Mumbai",
+          "actionDate": "2026-12-21",
+          "actionType": "licence_suspension",
+          "details": "The FDA suspended the outlet's licence on December 21, 2026; individual findings were not disclosed.",
+          "sourceIndex": 0
+        },
+        {
+          "establishment": "Ameya Hotel",
+          "area": "Bandra East",
+          "city": "Mumbai",
+          "actionDate": "2026-12-21",
+          "actionType": "licence_suspension",
+          "details": "The FDA suspended the outlet's licence on December 21, 2026; individual findings were not disclosed.",
+          "sourceIndex": 0
+        },
+        {
+          "establishment": "Gujarat Hindu Hotel",
+          "area": "Vile Parle",
+          "city": "Mumbai",
+          "actionDate": "2026-12-21",
+          "actionType": "licence_suspension",
+          "details": "The FDA suspended the outlet's licence on December 21, 2026; individual findings were not disclosed.",
+          "sourceIndex": 0
+        },
+        {
+          "establishment": "Zepto Limited",
+          "area": "Shimpoli Road, Borivali West",
+          "city": "Mumbai",
+          "outletType": "quick_commerce",
+          "actionDate": "2026-12-21",
+          "actionType": "licence_suspension",
+          "details": "The FDA suspended the outlet's licence on December 21, 2026; individual findings were not disclosed.",
+          "sourceIndex": 0
+        }
+      ]
+    },
+    {
+      "id": "december-23-roundup",
+      "article": {
+        "title": "Tukaram Mundhe-led Maharashtra FDA suspends licences of Bodhi Cafe, Juhu Vile Parle Gymkhana Club over food safety violations",
+        "url": "https://www.ndtvprofit.com/india/tukaram-mundhe-led-maharashtra-fda-suspends-licences-of-bodhi-caf-juhu-vile-parle-gymkhana-club-over-food-safety-violations-12509258",
+        "source": "NDTV Profit",
+        "published": null,
+        "snippet": "Review finding: five named outlets were recorded, including Bodhi Cafe and Juhu Vile Parle Gymkhana, plus Bharat Hindu Hotel (Vile Parle East), Bay Leaf Restaurant (Janki Kutir, Juhu), and Koliwada Chicken and Fish Fry Corner (Chunabhatti East)."
+      },
+      "expected": [
+        {
+          "establishment": "Bodhi Cafe",
+          "city": "Mumbai",
+          "actionDate": "2026-12-23",
+          "actionType": "licence_suspension",
+          "details": "The FDA suspended the outlet's licence on December 23, 2026; individual findings were not disclosed.",
+          "sourceIndex": 0
+        },
+        {
+          "establishment": "Juhu Vile Parle Gymkhana Club",
+          "city": "Mumbai",
+          "actionDate": "2026-12-23",
+          "actionType": "licence_suspension",
+          "details": "The FDA suspended the outlet's licence on December 23, 2026; individual findings were not disclosed.",
+          "sourceIndex": 0
+        },
+        {
+          "establishment": "Bharat Hindu Hotel",
+          "area": "Vile Parle East",
+          "city": "Mumbai",
+          "actionDate": "2026-12-23",
+          "actionType": "licence_suspension",
+          "details": "The FDA suspended the outlet's licence on December 23, 2026; individual findings were not disclosed.",
+          "sourceIndex": 0
+        },
+        {
+          "establishment": "Bay Leaf Restaurant",
+          "area": "Janki Kutir, Juhu",
+          "city": "Mumbai",
+          "actionDate": "2026-12-23",
+          "actionType": "licence_suspension",
+          "details": "The FDA suspended the outlet's licence on December 23, 2026; individual findings were not disclosed.",
+          "sourceIndex": 0
+        },
+        {
+          "establishment": "Koliwada Chicken and Fish Fry Corner",
+          "area": "Chunabhatti East",
+          "city": "Mumbai",
+          "actionDate": "2026-12-23",
+          "actionType": "licence_suspension",
+          "details": "The FDA suspended the outlet's licence on December 23, 2026; individual findings were not disclosed.",
+          "sourceIndex": 0
+        }
+      ]
+    },
+    {
+      "id": "scarlett-house-reopen-date-unknown",
+      "article": {
+        "title": "Malaika Arora's Bandra restaurant Scarlett House reopens after FDA suspended its licence",
+        "url": "https://www.moneycontrol.com/entertainment/malaika-arora-s-bandra-restaurant-scarlett-house-reopens-after-tukaram-mundhe-led-fda-suspended-its-license-over-burnt-oils-and-unhygienic-kitchen-article-14111019.html",
+        "source": "Moneycontrol",
+        "published": null,
+        "snippet": "Review finding: Scarlett House had reopened by December 24, but the review did not establish the exact resumption date."
+      },
+      "expected": []
+    }
+  ]
+}
