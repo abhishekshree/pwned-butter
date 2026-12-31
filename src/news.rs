@@ -100,7 +100,12 @@ fn parse_feed(bytes: &[u8]) -> AnyResult<Vec<Article>> {
 pub async fn fetch_items(client: &reqwest::Client) -> AnyResult<Vec<Article>> {
     let queries = include_str!("queries.txt").lines();
     let feeds = queries.map(|query| async move { fetch_feed(client, &news_url(query)).await });
-    let feeds = collect_ordered(feeds, 4).await;
+    merge_feeds(collect_ordered(feeds, 4).await)
+}
+
+fn merge_feeds(
+    feeds: impl IntoIterator<Item = AnyResult<Vec<Article>>>,
+) -> AnyResult<Vec<Article>> {
     let mut items = Vec::new();
     for res in feeds {
         match res {

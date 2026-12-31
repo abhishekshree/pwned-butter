@@ -4,13 +4,13 @@ use std::collections::HashSet;
 use std::fmt::Write;
 use std::time::Duration as StdDuration;
 
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use tokio::sync::Notify;
 use tokio::time::timeout;
 
 use super::{
     FetchedArticle, article_url, canonical, collect_ordered, description_snippet, extract_snippet,
-    fallback_snippet, parse_feed, select_for_enrichment,
+    fallback_snippet, merge_feeds, parse_feed, select_for_enrichment,
 };
 use crate::models::Article;
 
@@ -89,19 +89,18 @@ async fn unordered_fetches_start_followups_before_slow_first_finishes() {
 
 #[test]
 fn prioritises_explicit_enforcement_before_generic_news() {
-    let now = Timestamp::now();
     let generic = Article {
         title: "Maharashtra food trends this Diwali".into(),
         url: "https://example.test/generic".into(),
         source: None,
-        published: Some(now),
+        published: Some("2026-11-18T11:00:00Z".parse().expect("generic timestamp")),
         snippet: None,
     };
     let action = Article {
         title: "Maharashtra FDA orders restaurant to cease business after raid".into(),
         url: "https://example.test/action".into(),
         source: None,
-        published: Some(now - SignedDuration::from_hours(2)),
+        published: Some("2026-11-18T09:00:00Z".parse().expect("action timestamp")),
         snippet: None,
     };
     let selected = select_for_enrichment(vec![generic, action], &HashSet::new(), 1);
@@ -304,4 +303,53 @@ fn redirects_keep_first_readable_story_and_skip_known_urls() -> anyhow::Result<(
         ["first"]
     );
     Ok(())
+}
+
+fn feed_item(title: &str, url: &str) -> Article {
+    Article {
+        title: title.into(),
+        url: url.into(),
+        source: None,
+        published: None,
+        snippet: None,
+    }
+}
+
+#[test]
+fn merge_feeds_keeps_the_first_copy_of_a_repeated_url() -> anyhow::Result<()> {
+    let items = merge_feeds([
+        Ok(vec![
+            feed_item("first", "https://example.test/story"),
+            feed_item("other", "https://example.test/other"),
+        ]),
+        Ok(vec![feed_item("repeat", "https://example.test/story")]),
+    ])?;
+
+    assert_eq!(
+        items
+            .iter()
+            .map(|item| item.title.as_str())
+            .collect::<Vec<_>>(),
+        ["first", "other"]
+    );
+    Ok(())
+}
+
+#[test]
+fn merge_feeds_keeps_successful_queries_when_another_fails() -> anyhow::Result<()> {
+    let items = merge_feeds([
+        Err(anyhow::anyhow!("timeout")),
+        Ok(vec![feed_item("kept", "https://example.test/kept")]),
+    ])?;
+
+    assert_eq!(
+        items.first().map(|item| item.url.as_str()),
+        Some("https://example.test/kept")
+    );
+    Ok(())
+}
+
+#[test]
+fn merge_feeds_fails_when_every_query_is_empty_or_failed() {
+    assert!(merge_feeds([Err(anyhow::anyhow!("timeout")), Ok(Vec::new())]).is_err());
 }
