@@ -1,6 +1,6 @@
 //! Score saved model outputs against a small, offline-labelled corpus.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 
@@ -24,6 +24,8 @@ struct Case {
 #[derive(Debug, Deserialize)]
 struct Predictions {
     cases: Vec<Prediction>,
+    #[serde(default)]
+    unfinished_case_ids: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -82,8 +84,25 @@ fn evaluate(corpus: &Corpus, predictions: &Predictions) -> AnyResult<serde_json:
         }
     }
     anyhow::ensure!(
-        by_id.len() == corpus.cases.len(),
-        "expected one prediction per case"
+        by_id
+            .keys()
+            .all(|id| corpus.cases.iter().any(|case| case.id == *id)),
+        "unknown case ID"
+    );
+    let unfinished: HashSet<_> = predictions
+        .unfinished_case_ids
+        .iter()
+        .map(String::as_str)
+        .collect();
+    anyhow::ensure!(
+        unfinished.len() == predictions.unfinished_case_ids.len(),
+        "duplicate unfinished case ID"
+    );
+    anyhow::ensure!(
+        unfinished
+            .iter()
+            .all(|id| corpus.cases.iter().any(|case| case.id.as_str() == *id)),
+        "unknown unfinished case ID"
     );
     let mut action_counts = Counts::default();
     let mut triage_counts = Counts::default();
@@ -91,6 +110,11 @@ fn evaluate(corpus: &Corpus, predictions: &Predictions) -> AnyResult<serde_json:
     let mut case_results = Vec::with_capacity(corpus.cases.len());
 
     for case in &corpus.cases {
+        if unfinished.contains(case.id.as_str()) {
+            by_id.remove(case.id.as_str());
+            case_results.push(serde_json::json!({"caseId": case.id, "processed": false}));
+            continue;
+        }
         let prediction = by_id
             .remove(case.id.as_str())
             .with_context(|| format!("missing prediction for {}", case.id))?;
@@ -133,6 +157,7 @@ fn evaluate(corpus: &Corpus, predictions: &Predictions) -> AnyResult<serde_json:
         action_counts.false_negative += expected.len();
         case_results.push(serde_json::json!({
             "caseId": case.id,
+            "processed": true,
             "expectedActionsMissed": expected.len(),
             "validMatches": matches,
             "extraOrRejectedActions": extras,
@@ -145,6 +170,7 @@ fn evaluate(corpus: &Corpus, predictions: &Predictions) -> AnyResult<serde_json:
         "actionExtraction": action_counts.summary(),
         "triage": triage_counts.summary(),
         "rejectedByRustValidation": invalid_predictions,
+        "unfinishedCaseIds": predictions.unfinished_case_ids,
     }))
 }
 

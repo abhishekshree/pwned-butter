@@ -17,7 +17,7 @@ fn completion(text: &str) -> Response {
 }
 
 async fn replay(items: &[Article], replies: impl Into<Vec<Response>>) -> RunReport {
-    let mut groq = Groq::replay(&["offline"], replies);
+    let mut groq = Client::replay(&["offline"], replies);
     groq.process(items).await
 }
 
@@ -33,7 +33,7 @@ fn article(title: &str) -> Article {
 
 #[tokio::test]
 async fn rate_limit_uses_ready_fallback() {
-    let mut groq = Groq::replay(
+    let mut groq = Client::replay(
         &["primary", "fallback"],
         [
             status(StatusCode::TOO_MANY_REQUESTS),
@@ -44,6 +44,47 @@ async fn rate_limit_uses_ready_fallback() {
     assert_eq!(report.processed_urls, ["https://example.test/irrelevant"]);
     assert_eq!(report.metrics.fallbacks, 1);
     assert_eq!(report.metrics.retries, 0);
+}
+
+#[tokio::test]
+async fn truncated_batch_splits_before_spending_fallback_quota() {
+    let truncated = json!({
+        "choices": [{"finish_reason":"length", "message":{"content":"{"}}],
+        "usage": {"prompt_tokens":100,"completion_tokens":960}
+    });
+    let mut groq = Client::replay(
+        &["primary", "fallback"],
+        [
+            completion(r#"{"indices":[0,1]}"#),
+            http::Response::new(truncated.to_string()).into(),
+            completion(r#"{"actions":[]}"#),
+            completion(r#"{"actions":[]}"#),
+        ],
+    );
+    let report = groq.process(&[article("first"), article("second")]).await;
+
+    assert_eq!(report.metrics.splits, 1);
+    assert_eq!(report.metrics.fallbacks, 0);
+    assert_eq!(
+        report.processed_urls,
+        ["https://example.test/first", "https://example.test/second"]
+    );
+}
+
+#[tokio::test]
+async fn oversized_single_article_still_uses_fallback() {
+    let mut groq = Client::replay(
+        &["primary", "fallback"],
+        [
+            completion(r#"{"indices":[0]}"#),
+            status(StatusCode::PAYLOAD_TOO_LARGE),
+            completion(r#"{"actions":[]}"#),
+        ],
+    );
+    let report = groq.process(&[article("only")]).await;
+
+    assert_eq!(report.metrics.fallbacks, 1);
+    assert_eq!(report.processed_urls, ["https://example.test/only"]);
 }
 
 #[tokio::test]
@@ -90,7 +131,7 @@ async fn malformed_action_retries_whole_batch_on_fallback() {
         completion(malformed),
         completion(valid),
     ];
-    let mut groq = Groq::replay(&["primary", "fallback"], replies);
+    let mut groq = Client::replay(&["primary", "fallback"], replies);
     let report = groq.process(&items).await;
 
     assert_eq!(report.candidates.len(), 2);
@@ -304,4 +345,129 @@ async fn triage_continues_after_a_failed_chunk() {
         .map(|item| &item.url)
         .collect();
     assert_eq!(report.processed_urls.iter().collect::<Vec<_>>(), expected);
+}
+
+fn limited(seconds: &'static str) -> Response {
+    let mut response = status(StatusCode::TOO_MANY_REQUESTS);
+    response.headers_mut().insert(
+        "retry-after",
+        reqwest::header::HeaderValue::from_static(seconds),
+    );
+    response
+}
+
+#[tokio::test]
+async fn retry_after_is_cumulative_and_never_shortened_or_split() {
+    let mut client = Client::replay(&["a", "b"], [limited("61"), limited("120")]);
+    let items = [article("one"), article("two")];
+    let report = client.process(&items).await;
+    assert_eq!(report.metrics.attempts, 2);
+    assert_eq!(report.metrics.splits, 0);
+    assert_eq!(report.metrics.wait_seconds.to_bits(), 0);
+    assert_eq!(client.process(&items).await.metrics.attempts, 0);
+}
+
+#[tokio::test]
+async fn retry_after_or_malformed_header_uses_bounded_wait_then_recovers() {
+    for (header, wait) in [("38", 38_f64), ("invalid", 2_f64)] {
+        let report = replay(
+            &[article("a")],
+            [limited(header), completion(r#"{"indices":[]}"#)],
+        )
+        .await;
+        assert_eq!(report.metrics.wait_seconds.to_bits(), wait.to_bits());
+        assert_eq!(report.metrics.retries, 1);
+        assert_eq!(report.processed_urls.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn rejected_credentials_disable_the_entire_account() {
+    for code in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
+        let mut client = Client::replay(&["a", "b"], [status(code)]);
+        assert_eq!(client.process(&[article("a")]).await.metrics.attempts, 1);
+        assert_eq!(client.process(&[article("b")]).await.metrics.attempts, 0);
+    }
+}
+
+#[tokio::test]
+async fn bad_request_does_not_spend_fallback_quota_but_server_errors_retry_once() {
+    let mut client = Client::replay(&["a", "b"], [status(StatusCode::BAD_REQUEST)]);
+    let report = client.process(&[article("a")]).await;
+    assert_eq!(report.metrics.attempts, 1);
+    let report = replay(
+        &[article("a")],
+        [
+            status(StatusCode::BAD_GATEWAY),
+            status(StatusCode::BAD_GATEWAY),
+        ],
+    )
+    .await;
+    assert_eq!(report.metrics.attempts, 2);
+    assert_eq!(report.metrics.retries, 1);
+    assert!(report.processed_urls.is_empty());
+}
+
+#[tokio::test]
+async fn failed_completion_still_accounts_for_usage_and_never_marks_seen() {
+    for reason in ["length", "content_filter"] {
+        let body = json!({"choices":[{"finish_reason":reason,"message":{"content":"{}"}}],"usage":{"prompt_tokens":12,"completion_tokens":18}});
+        let report = replay(
+            &[article("a")],
+            [http::Response::new(body.to_string()).into()],
+        )
+        .await;
+        assert_eq!(
+            (report.metrics.input_tokens, report.metrics.output_tokens),
+            (12, 18)
+        );
+        assert!(report.processed_urls.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn daily_exhaustion_does_not_turn_into_a_minute_retry() -> AnyResult<()> {
+    let response = http::Response::builder()
+        .status(429)
+        .header("x-ratelimit-remaining-requests", "0")
+        .header("x-ratelimit-reset-requests", "12h")
+        .body(String::new())?
+        .into();
+    let report = replay(&[article("a")], [response]).await;
+    assert_eq!(report.metrics.attempts, 1);
+    assert!(report.processed_urls.is_empty());
+    Ok(())
+}
+#[tokio::test]
+async fn lower_advertised_limit_prevents_impossible_retry() -> AnyResult<()> {
+    let response = http::Response::builder()
+        .status(429)
+        .header("x-ratelimit-limit-tokens", "100")
+        .header("x-ratelimit-reset-tokens", "1s")
+        .header("x-ratelimit-remaining-tokens", "0")
+        .body(String::new())?
+        .into();
+    let report = replay(&[article("large")], [response]).await;
+    assert_eq!(report.metrics.attempts, 1);
+    assert_eq!(report.metrics.wait_seconds.to_bits(), 0);
+    assert!(report.processed_urls.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn shared_request_limit_applies_across_routes() {
+    let items: Vec<_> = (0..11).map(|id| article(&id.to_string())).collect();
+    let mut client = Client::replay(
+        &["a", "b"],
+        (0..11)
+            .map(|_| completion(r#"{"indices":[]}"#))
+            .collect::<Vec<_>>(),
+    );
+    for item in &items {
+        let report = client.process(std::slice::from_ref(item)).await;
+        assert_eq!(report.processed_urls.len(), 1);
+        assert_eq!(report.metrics.fallbacks, 0);
+        let expected = if item.title == "10" { 60_f64 } else { 0_f64 };
+        assert_eq!(report.metrics.wait_seconds.to_bits(), expected.to_bits());
+    }
 }

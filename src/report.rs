@@ -7,10 +7,18 @@ pub struct RunMetrics {
     pub triage_calls: usize,
     pub extraction_calls: usize,
     pub selected: usize,
-    pub input_tokens: usize,
-    pub output_tokens: usize,
     pub fallbacks: usize,
     pub retries: usize,
+    pub attempts: usize,
+    pub wait_seconds: f64,
+    pub elapsed_seconds: f64,
+    pub invalid_responses: usize,
+    pub input_tokens: usize,
+    pub output_tokens: usize,
+    pub attempts_by_model: std::collections::BTreeMap<String, usize>,
+    pub failures: std::collections::BTreeMap<String, usize>,
+    pub deferred_seconds: Option<u64>,
+    pub estimated_tokens: u64,
     pub splits: usize,
     pub triage_failures: usize,
     pub extraction_failures: usize,
@@ -40,6 +48,7 @@ pub struct RunReport {
     pub processed_urls: Vec<String>,
     pub actions_skipped: usize,
     pub actions_upserted: usize,
+    pub web_metrics: Value,
     #[serde(flatten)]
     pub metrics: RunMetrics,
     pub candidates: Vec<Candidate>,
@@ -59,6 +68,9 @@ impl RunReport {
         details["processed_urls"] = json!(self.processed_urls);
         details["actions_skipped"] = json!(self.actions_skipped);
         details["degraded"] = json!(self.degraded());
+        if !self.web_metrics.is_null() {
+            details["web"] = self.web_metrics.clone();
+        }
         details["stage_seconds"] = json!(self.stage_seconds);
         details
     }

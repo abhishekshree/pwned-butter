@@ -2,11 +2,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result as AnyResult};
 use jiff::{SignedDuration, Timestamp};
-use reqwest::Client;
+use reqwest::Client as HttpClient;
 use tracing::info;
 
 use fda_mumbai_tracker::config::{Llm, database_url};
-use fda_mumbai_tracker::llm::Groq;
+use fda_mumbai_tracker::llm::Client as InferenceClient;
 use fda_mumbai_tracker::logging;
 use fda_mumbai_tracker::report::StageSeconds;
 use fda_mumbai_tracker::{db, news};
@@ -18,8 +18,8 @@ async fn main() -> AnyResult<()> {
     dotenvy::dotenv().ok();
     logging::init()?;
     let llm = Llm::from_env()?;
-    let mut groq = Groq::new(&llm)?;
-    let http = Client::builder()
+    let mut inference = InferenceClient::new(&llm)?;
+    let http = HttpClient::builder()
         .user_agent(news::USER_AGENT)
         .timeout(Duration::from_secs(60))
         .build()
@@ -31,17 +31,17 @@ async fn main() -> AnyResult<()> {
         let seen = Timestamp::now().checked_sub(SignedDuration::from_hours(SEEN_DAYS * 24))?;
 
         let started = Instant::now();
-        let (items, already_seen) =
+        let (discovery, already_seen) =
             tokio::try_join!(news::fetch_items(&http), db::seen_urls(&pool, seen))?;
         let feed = started.elapsed().as_secs_f64();
 
         let started = Instant::now();
-        let articles_seen = items.len();
-        let articles = news::enrich(&http, items, already_seen).await?;
+        let articles_seen = discovery.len();
+        let enrichment_report = news::enrich(&http, discovery, already_seen).await?;
         let enrichment = started.elapsed().as_secs_f64();
 
         let started = Instant::now();
-        let mut report = groq.process(&articles).await;
+        let mut report = inference.process(&enrichment_report.articles).await;
         let inference = started.elapsed().as_secs_f64();
 
         let started = Instant::now();
@@ -49,6 +49,7 @@ async fn main() -> AnyResult<()> {
         let writes = started.elapsed().as_secs_f64();
 
         report.articles_seen = articles_seen;
+        report.web_metrics = serde_json::to_value(&enrichment_report)?;
         report.actions_skipped = report.candidates.len() - report.actions_upserted;
         report.stage_seconds = StageSeconds {
             feed_fetch: feed,

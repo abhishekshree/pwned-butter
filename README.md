@@ -15,10 +15,21 @@ cargo run --release
 
 The [dashboard](web/README.md) reads from Neon. To change the default Qwen and GPT-OSS order, set `GROQ_MODEL` and comma-separated `GROQ_FALLBACKS`. Check [Groq limits](https://console.groq.com/docs/rate-limits) first.
 
+## Offline inference check
+
+Run the database-free scripted check and score its predictions:
+
+```sh
+cargo run --locked --offline --example local_check
+cargo run --locked --offline --example evaluate -- target/local-check/predictions.json
+```
+
+For a confirmed free Groq account, set `GROQ_API_KEY` and run `cargo run --locked --example local_check -- live-model --case <case-id>` or `--all`. The separate `live-web --limit 5` mode checks Bing and article retrieval without model or database configuration. Predictions and sanitized run metrics are written under ignored `target/local-check/`.
+
 ## Check a run
 
 Check `fetch_runs.status` and `details` even when inserts are zero. Completed URLs stay cached for 21 days. Failed batches remain eligible for retry. Set the Actions secret `HEALTHCHECKS_PING_URL` for failure alerts.
 
 Run `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --doc --locked` and `cargo nextest run --profile ci --all-features --all-targets --locked`.
 
-[Data review](docs/data-review.md) · [Manual backfill](docs/manual-backfill.md) · [Offline evaluation](docs/evaluation.md) · [MIT](LICENSE)
+[Data review](docs/data-review.md) · [Manual backfill](docs/manual-backfill.md) · [Offline evaluation](docs/evaluation.md) · [Local LLM plan](docs/plans/llm.md) · [MIT](LICENSE)

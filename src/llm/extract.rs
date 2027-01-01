@@ -1,18 +1,65 @@
 use std::{borrow::Cow, collections::VecDeque};
 
 use anyhow::{Context, Result as AnyResult};
+use reqwest::Response;
 use serde_json::{Value, json};
 use tracing::{instrument, warn};
 
+use crate::config::Llm;
 use crate::models::{Article, Candidate, LlmAction};
 use crate::prefix;
 use crate::report::{RunMetrics, RunReport};
 
 use super::{
-    groq::{Groq, Stage},
+    client::{Router, Stage},
+    groq::{self, Groq},
     schema,
 };
 
+/// A single scrape's inference session. Both stages share the same quota state.
+pub struct Client<'a> {
+    router: Router<'a>,
+    provider: Groq<'a>,
+}
+
+impl<'a> Client<'a> {
+    /// # Errors
+    /// Returns an error for unsupported routes or HTTP client setup failures.
+    pub fn new(llm: &'a Llm) -> AnyResult<Self> {
+        let names = std::iter::once(&llm.model)
+            .chain(&llm.fallbacks)
+            .map(|m| m.trim());
+        Ok(Self {
+            router: Router::new(names, false),
+            provider: Groq::new(llm)?,
+        })
+    }
+
+    /// Decode scripted HTTP responses in order using a virtual clock and no network.
+    pub fn replay(names: &[&'a str], replies: impl Into<Vec<Response>>) -> Self {
+        Self {
+            router: Router::new(names.iter().copied(), true),
+            provider: Groq::replay(replies),
+        }
+    }
+}
+
+impl Stage {
+    pub fn instructions(self) -> (&'static str, &'static str, Value) {
+        match self {
+            Self::Triage => (
+                "triage",
+                include_str!("../prompts/triage.txt"),
+                schema::triage(),
+            ),
+            Self::Extraction => (
+                "extraction",
+                include_str!("../prompts/system.txt"),
+                schema::extraction(),
+            ),
+        }
+    }
+}
 fn triage_payload(items: &[Article]) -> String {
     let rows: Vec<_> = items
         .iter()
@@ -110,7 +157,7 @@ impl RunReport {
     }
 }
 
-impl Groq<'_> {
+impl Client<'_> {
     async fn next_batch<'a, I, T>(
         &mut self,
         stage: Stage,
@@ -129,7 +176,14 @@ impl Groq<'_> {
             let result = if input.len() > limit && chunk.len() > 1 {
                 Ok(None)
             } else {
-                self.run(stage, &input, metrics, |text| parse(text, chunk))
+                self.router
+                    .run(
+                        (stage, chunk.len()),
+                        |model| groq::prepare(stage, model, &input),
+                        async |body| self.provider.attempt(body).await,
+                        metrics,
+                        |text| parse(text, chunk),
+                    )
                     .await
             };
             let error = match result {
@@ -147,7 +201,25 @@ impl Groq<'_> {
     }
 
     #[instrument(skip_all, fields(total = items.len()))]
+    /// Process ranked articles and leave failed batches out of the seen cache.
     pub async fn process(&mut self, items: &[Article]) -> RunReport {
+        self.process_inner(items, None).await
+    }
+
+    /// Additionally retain raw decisions for the local evaluation runner.
+    pub async fn process_observed(
+        &mut self,
+        items: &[Article],
+    ) -> (RunReport, ProcessObservations) {
+        let mut observations = ProcessObservations::default();
+        let report = self.process_inner(items, Some(&mut observations)).await;
+        (report, observations)
+    }
+    async fn process_inner(
+        &mut self,
+        items: &[Article],
+        mut observer: Option<&mut ProcessObservations>,
+    ) -> RunReport {
         let mut output = RunReport {
             articles_new: items.len(),
             ..Default::default()
@@ -167,6 +239,9 @@ impl Groq<'_> {
             for (index, item) in chunk.iter().enumerate() {
                 if indices.contains(&index) {
                     articles.push(item);
+                    if let Some(observations) = observer.as_deref_mut() {
+                        observations.triaged_urls.push(item.url.clone());
+                    }
                 } else {
                     output.processed_urls.push(item.url.clone());
                 }
@@ -184,10 +259,24 @@ impl Groq<'_> {
             )
             .await
         {
+            if let Some(observations) = observer.as_deref_mut() {
+                observations.actions.extend(
+                    batch
+                        .iter()
+                        .map(|(article, action)| (article.url.clone(), action.clone())),
+                );
+            }
             output.record(chunk, batch);
         }
         output
     }
+}
+
+#[derive(Debug, Default)]
+/// Triage selections and source-linked actions captured before candidate filtering.
+pub struct ProcessObservations {
+    pub triaged_urls: Vec<String>,
+    pub actions: Vec<(String, LlmAction)>,
 }
 
 #[cfg(test)]

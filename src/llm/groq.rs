@@ -1,327 +1,218 @@
 use std::time::Duration;
 
-use anyhow::{Context, Result as AnyResult, bail};
+use anyhow::{Context, Result as AnyResult};
 use reqwest::{Client, Response, StatusCode, header::HeaderMap};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::time::{Instant, sleep};
-use tracing::{debug, warn};
 
-use super::schema;
 use crate::config::{GPT_OSS, Llm, QWEN};
-use crate::report::RunMetrics;
+
+use super::client::{Attempt, Failure, Stage};
+use super::quota::QuotaUpdate;
 
 const ENDPOINT: &str = "https://api.groq.com/openai/v1/chat/completions";
-const MAX_WAIT: Duration = Duration::from_secs(60);
 
-#[derive(Debug, Clone, Copy)]
-pub(super) enum Stage {
-    Triage,
-    Extraction,
-}
-
-impl Stage {
-    fn request(self, input: &str) -> Value {
-        let (name, prompt, schema) = match self {
-            Self::Triage => (
-                "triage",
-                include_str!("../prompts/triage.txt"),
-                schema::triage(),
-            ),
-            Self::Extraction => (
-                "extraction",
-                include_str!("../prompts/system.txt"),
-                schema::extraction(),
-            ),
-        };
-        json!({
-            "messages":[{"role":"system","content":prompt},{"role":"user","content":input}],
-            "temperature":0,
-            "response_format":{"type":"json_schema","json_schema":{
-                "name":name, "strict":true, "schema":schema
-            }}
-        })
-    }
-
-    fn limit(self, model: &str) -> u64 {
-        // GPT-OSS spends part of the completion budget on reasoning.
-        match (self, model) {
-            (Self::Triage, GPT_OSS | "openai/gpt-oss-20b") => 960,
-            (Self::Extraction, GPT_OSS | "openai/gpt-oss-20b") => 3328,
-            (Self::Triage, _) => 256,
-            (Self::Extraction, _) => 960,
-        }
-    }
-
-    fn set_model(self, body: &mut Value, model: &str) {
-        body["model"] = json!(model);
-        body["max_completion_tokens"] = json!(self.limit(model));
-        match model {
-            QWEN => body["reasoning_effort"] = json!("none"),
-            GPT_OSS | "openai/gpt-oss-20b" => body["reasoning_effort"] = json!("low"),
-            _ => {
-                if let Some(fields) = body.as_object_mut() {
-                    fields.remove("reasoning_effort");
-                }
-            }
-        }
-    }
+pub struct Groq<'a> {
+    transport: Transport<'a>,
 }
 
 #[derive(Deserialize)]
 struct Completion {
     choices: Vec<Choice>,
-    usage: Usage,
+    usage: Option<Usage>,
 }
-
-#[derive(Deserialize)]
-struct Usage {
-    prompt_tokens: usize,
-    completion_tokens: usize,
-}
-
 #[derive(Deserialize)]
 struct Choice {
-    finish_reason: String,
+    finish_reason: Option<String>,
     message: Message,
 }
-
 #[derive(Deserialize)]
 struct Message {
     content: Option<String>,
 }
-
-fn content(response: Completion, metrics: &mut RunMetrics) -> AnyResult<Option<String>> {
-    metrics.input_tokens += response.usage.prompt_tokens;
-    metrics.output_tokens += response.usage.completion_tokens;
-    let choice = response
-        .choices
-        .into_iter()
-        .next()
-        .context("missing Groq choice")?;
-    match choice.finish_reason.as_str() {
-        "stop" => choice
-            .message
-            .content
-            .filter(|s| !s.trim().is_empty())
-            .context("empty completion")
-            .map(Some),
-        "length" => Ok(None),
-        reason => bail!("unexpected finish reason {reason}"),
-    }
-}
-
-fn header(headers: &HeaderMap, name: &str) -> Option<u64> {
-    headers.get(name)?.to_str().ok()?.parse().ok()
-}
-
-struct Model<'a> {
-    name: &'a str,
-    ready: Instant,
-    // Groq reports tokens per minute and remaining capacity on successful calls.
-    budget: Option<(Instant, u64, u64)>,
-}
-
-impl Model<'_> {
-    async fn response(
-        &mut self,
-        response: AnyResult<Response>,
-        metrics: &mut RunMetrics,
-    ) -> AnyResult<Option<String>> {
-        let response =
-            response.inspect_err(|_| self.ready = Instant::now() + Duration::from_secs(2))?;
-        let status = response.status();
-        let headers = response.headers();
-        if let Some(wait) = retry_delay(status, headers) {
-            self.ready = Instant::now() + wait.min(Duration::from_hours(24));
-            bail!("Groq HTTP {status}, retry after {wait:?}");
-        }
-        if status == StatusCode::PAYLOAD_TOO_LARGE {
-            return Ok(None);
-        }
-        if !status.is_success() {
-            bail!("Groq HTTP {status}");
-        }
-        self.budget = header(headers, "x-ratelimit-limit-tokens")
-            .filter(|&n| n > 0)
-            .zip(header(headers, "x-ratelimit-remaining-tokens"))
-            .map(|(limit, left)| (Instant::now(), limit, left));
-        let result = response
-            .json::<Completion>()
-            .await
-            .context("decode Groq response")?;
-        content(result, metrics)
-    }
-
-    fn delay(&self, tokens: u64, now: Instant) -> Duration {
-        let cooldown = self.ready.saturating_duration_since(now);
-        let Some((at, limit, remaining)) = self.budget else {
-            return cooldown;
-        };
-        let deficit = tokens.min(limit).saturating_sub(remaining);
-        let refill = Duration::from_millis((deficit.saturating_mul(60_000)).div_ceil(limit));
-        cooldown.max(refill.saturating_sub(now.duration_since(at)))
-    }
-}
-
-fn retry_delay(status: StatusCode, headers: &HeaderMap) -> Option<Duration> {
-    let default = match status.as_u16() {
-        429 => 60,
-        408 | 500..=599 => 2,
-        _ => return None,
-    };
-    Some(Duration::from_secs(
-        header(headers, "retry-after").unwrap_or(default),
-    ))
-}
-
-pub struct Groq<'a> {
-    transport: Transport<'a>,
-    models: Vec<Model<'a>>,
+#[derive(Deserialize)]
+struct Usage {
+    prompt_tokens: Option<usize>,
+    completion_tokens: Option<usize>,
 }
 
 enum Transport<'a> {
     Http(Client, &'a str),
-    #[cfg(test)]
     Replay(std::vec::IntoIter<Response>),
 }
 
-impl Transport<'_> {
+impl<'a> Groq<'a> {
+    pub fn new(llm: &'a Llm) -> AnyResult<Self> {
+        for name in std::iter::once(&llm.model).chain(&llm.fallbacks) {
+            anyhow::ensure!(
+                matches!(name.trim(), QWEN | GPT_OSS),
+                "unsupported Groq model for free strict extraction"
+            );
+        }
+        let client = Client::builder()
+            .retry(reqwest::retry::never())
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(45))
+            .build()
+            .context("build Groq client")?;
+        Ok(Self {
+            transport: Transport::Http(client, llm.key.expose()),
+        })
+    }
+
+    pub fn replay(replies: impl Into<Vec<Response>>) -> Self {
+        Self {
+            transport: Transport::Replay(replies.into().into_iter()),
+        }
+    }
+
     async fn send(&mut self, body: &Value) -> AnyResult<Response> {
-        match self {
-            Self::Http(client, key) => client
+        match &mut self.transport {
+            Transport::Http(client, key) => client
                 .post(ENDPOINT)
                 .bearer_auth(key)
                 .json(body)
                 .send()
                 .await
                 .context("send Groq request"),
-            #[cfg(test)]
-            Self::Replay(replies) => Ok(replies
+            Transport::Replay(replies) => replies
                 .next()
-                .unwrap_or_else(|| unreachable!("unexpected Groq request"))),
+                .context("unexpected Groq request during replay"),
+        }
+    }
+
+    pub async fn attempt(&mut self, body: &Value) -> Attempt {
+        match self.send(body).await {
+            Ok(response) => decode(response).await,
+            Err(error) => Attempt::failed(if error.is::<reqwest::Error>() {
+                Failure::Transient("transport")
+            } else {
+                Failure::Rejected("replay exhausted")
+            }),
         }
     }
 }
 
-impl<'a> Groq<'a> {
-    pub fn new(llm: &'a Llm) -> AnyResult<Self> {
-        let client = Client::builder()
-            .timeout(Duration::from_secs(45))
-            .build()
-            .context("build Groq client")?;
-        let names = std::iter::once(&llm.model)
-            .chain(&llm.fallbacks)
-            .map(String::as_str);
-        Ok(Self::with_models(
-            names,
-            Transport::Http(client, llm.key.expose()),
-        ))
-    }
+pub fn prepare(stage: Stage, model: &str, input: &str) -> (Value, u64) {
+    let mut body = request(stage, input);
+    let output = set_model(stage, &mut body, model);
+    let estimate = (body.to_string().len() as u64).div_ceil(3) + output;
+    (body, estimate)
+}
 
-    #[cfg(test)]
-    pub(super) fn replay(names: &[&'a str], replies: impl Into<Vec<Response>>) -> Self {
-        Self::with_models(
-            names.iter().copied(),
-            Transport::Replay(replies.into().into_iter()),
-        )
-    }
+fn request(stage: Stage, input: &str) -> Value {
+    let (name, prompt, json_schema) = stage.instructions();
+    json!({"messages":[{"role":"system","content":prompt},{"role":"user","content":input}],"temperature":0,
+        "response_format":{"type":"json_schema","json_schema":{"name":name,"strict":true,"schema":json_schema}}})
+}
 
-    fn with_models(names: impl IntoIterator<Item = &'a str>, transport: Transport<'a>) -> Self {
-        let mut models = Vec::<Model>::new();
-        for name in names {
-            if !models.iter().any(|model| model.name == name) {
-                models.push(Model {
-                    name,
-                    ready: Instant::now(),
-                    budget: None,
-                });
-            }
+fn set_model(stage: Stage, body: &mut Value, model: &str) -> u64 {
+    let limit = match (stage, model) {
+        (Stage::Triage, GPT_OSS) => 960,
+        (Stage::Extraction, GPT_OSS) => 3328,
+        (Stage::Triage, _) => 256,
+        (Stage::Extraction, _) => 960,
+    };
+    body["model"] = json!(model);
+    body["max_completion_tokens"] = json!(limit);
+    match model {
+        QWEN => body["reasoning_effort"] = json!("none"),
+        GPT_OSS => body["reasoning_effort"] = json!("low"),
+        _ => {
+            body.as_object_mut()
+                .map(|fields| fields.remove("reasoning_effort"));
         }
-        Self { transport, models }
     }
+    limit
+}
 
-    /// None means a model hit a size limit and no fallback succeeded.
-    pub(super) async fn run<T>(
-        &mut self,
-        stage: Stage,
-        input: &str,
-        metrics: &mut RunMetrics,
-        parse: impl Fn(&str) -> AnyResult<T>,
-    ) -> AnyResult<Option<T>> {
-        let mut request = stage.request(input);
-        // Approximate English input, including prompt and schema, plus output headroom.
-        let input_tokens = u64::try_from(request.to_string().len())?.div_ceil(3);
-        let mut pending: Vec<_> = self
-            .models
-            .iter_mut()
-            .enumerate()
-            .map(|(index, model)| (index, model, false))
-            .collect();
-        let mut oversized = false;
-        loop {
-            let now = Instant::now();
-            // Prefer a ready fallback to sleeping. Break ties by configuration order.
-            let next = pending
-                .iter()
-                .enumerate()
-                .map(|(slot, (index, model, _))| {
-                    let tokens = input_tokens + stage.limit(model.name);
-                    (model.delay(tokens, now), *index, slot)
-                })
-                .min();
-            let Some((delay, index, slot)) = next else {
-                break;
-            };
-            let (_, model, retry) = pending.swap_remove(slot);
-            if delay > MAX_WAIT {
-                break;
-            }
-            if !delay.is_zero() {
-                sleep(delay).await;
-            }
-            match stage {
-                Stage::Triage => metrics.triage_calls += 1,
-                Stage::Extraction => metrics.extraction_calls += 1,
-            }
-            if retry {
-                metrics.retries += 1;
-            } else if index > 0 {
-                metrics.fallbacks += 1;
-            }
-
-            stage.set_model(&mut request, model.name);
-            let response = self.transport.send(&request).await;
-            let text = match model.response(response, metrics).await {
-                Ok(response) => response,
-                Err(error) => {
-                    warn!(model = model.name, %error, "Groq call failed");
-                    if !retry && model.ready > now + delay {
-                        pending.push((index, model, true));
-                    }
-                    continue;
-                }
-            };
-            let Some(text) = text else {
-                oversized = true;
-                warn!(
-                    model = model.name,
-                    ?stage,
-                    "Groq input or output limit reached"
-                );
-                continue;
-            };
-            debug!(model = model.name, input, output = %text, "llm_call");
-            match parse(&text) {
-                Ok(value) => return Ok(Some(value)),
-                Err(error) => warn!(model = model.name, %error, "invalid Groq payload"),
-            }
+async fn decode(response: Response) -> Attempt {
+    let status = response.status();
+    let quota = quota_update(response.headers());
+    let failure = match status {
+        StatusCode::PAYLOAD_TOO_LARGE => Some(Failure::Size("input too large")),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::PAYMENT_REQUIRED => {
+            Some(Failure::Credentials)
         }
-        if oversized {
-            return Ok(None);
-        }
-        bail!("no Groq model completed the batch")
+        StatusCode::TOO_MANY_REQUESTS => Some(Failure::Transient("rate limited")),
+        StatusCode::REQUEST_TIMEOUT => Some(Failure::Transient("timeout")),
+        s if s.is_server_error() => Some(Failure::Transient("server error")),
+        s if !s.is_success() => Some(Failure::Rejected("request rejected")),
+        _ => None,
+    };
+    if let Some(reason) = failure {
+        return Attempt {
+            quota,
+            ..Attempt::failed(reason)
+        };
     }
+    let Ok(completion) = response.json::<Completion>().await else {
+        return Attempt {
+            quota,
+            ..Attempt::failed(Failure::Malformed)
+        };
+    };
+    let usage = completion
+        .usage
+        .and_then(|u| Some((u.prompt_tokens?, u.completion_tokens?)));
+    let result = match completion.choices.into_iter().next() {
+        Some(choice) if choice.finish_reason.as_deref() == Some("length") => {
+            Err(Failure::Size("output truncated"))
+        }
+        Some(choice) if choice.finish_reason.as_deref() == Some("stop") => choice
+            .message
+            .content
+            .filter(|text| !text.trim().is_empty())
+            .ok_or(Failure::Malformed),
+        _ => Err(Failure::Malformed),
+    };
+    Attempt {
+        result,
+        usage,
+        quota,
+    }
+}
+
+fn quota_update(headers: &HeaderMap) -> QuotaUpdate {
+    QuotaUpdate {
+        token_limit: integer(headers, "x-ratelimit-limit-tokens"),
+        tokens_remaining: integer(headers, "x-ratelimit-remaining-tokens"),
+        token_reset: duration(headers, "x-ratelimit-reset-tokens"),
+        requests_remaining: integer(headers, "x-ratelimit-remaining-requests"),
+        request_reset: duration(headers, "x-ratelimit-reset-requests"),
+        retry_after: duration(headers, "retry-after"),
+    }
+}
+
+fn integer(headers: &HeaderMap, name: &str) -> Option<u64> {
+    headers.get(name)?.to_str().ok()?.parse().ok()
+}
+
+fn duration(headers: &HeaderMap, name: &str) -> Option<Duration> {
+    let raw = headers.get(name)?.to_str().ok()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if name == "retry-after"
+        && let Ok(seconds) = raw.parse::<u64>()
+    {
+        return Some(Duration::from_secs(seconds));
+    }
+    let mut rest = raw;
+    let mut total = 0.0;
+    while !rest.is_empty() {
+        let (number, units) = rest.split_at(rest.find(|c: char| c.is_ascii_alphabetic())?);
+        let value = number.parse::<f64>().ok()?;
+        let (scale, tail) = [("ms", 0.001), ("s", 1.0), ("m", 60.0), ("h", 3600.0)]
+            .into_iter()
+            .find_map(|(unit, scale)| units.strip_prefix(unit).map(|tail| (scale, tail)))?;
+        if value < 0.0 {
+            return None;
+        }
+        total = value.mul_add(scale, total);
+        rest = tail;
+    }
+    Duration::try_from_secs_f64(total).ok()
 }
 
 #[cfg(test)]

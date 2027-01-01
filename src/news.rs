@@ -1,14 +1,16 @@
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::hash::BuildHasher;
 use std::sync::LazyLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result as AnyResult};
 use futures_util::{StreamExt, stream};
 use rss::Channel;
 use scraper::{Html, Selector};
+use tokio::sync::{Mutex, Semaphore};
+
 use tokio::time::sleep;
 use tracing::{instrument, warn};
 use urlencoding::encode;
@@ -18,8 +20,47 @@ use crate::models::Article;
 pub const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 pub const MAX_ITEMS: usize = 100;
+const GLOBAL_DOWNLOADS: usize = 8;
+const HOST_DOWNLOADS: usize = 2;
+const ENRICHMENT_BUDGET: Duration = Duration::from_mins(5);
 /// One huge publisher page can OOM the run before the snippet is truncated.
 const MAX_ARTICLE_BYTES: u64 = 5 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextSource {
+    Publisher,
+    Rss,
+    Unavailable,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArticleOutcome {
+    pub url: String,
+    pub canonical_url: String,
+    pub text_source: TextSource,
+    pub failure: Option<String>,
+}
+
+#[derive(Debug, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnrichmentMetrics {
+    pub selected: usize,
+    pub successful_downloads: usize,
+    pub status_or_transport_failures: usize,
+    pub rss_rescues: usize,
+    pub unreadable: usize,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct EnrichmentReport {
+    #[serde(skip)]
+    pub articles: Vec<Article>,
+    #[serde(flatten)]
+    pub metrics: EnrichmentMetrics,
+    pub outcomes: Vec<ArticleOutcome>,
+}
 
 fn news_url(query: &str) -> String {
     format!(
@@ -98,9 +139,17 @@ fn parse_feed(bytes: &[u8]) -> AnyResult<Vec<Article>> {
 
 #[instrument(skip(client))]
 pub async fn fetch_items(client: &reqwest::Client) -> AnyResult<Vec<Article>> {
-    let queries = include_str!("queries.txt").lines();
-    let feeds = queries.map(|query| async move { fetch_feed(client, &news_url(query)).await });
-    merge_feeds(collect_ordered(feeds, 4).await)
+    discover(include_str!("queries.txt").lines(), |query| async move {
+        fetch_feed(client, &news_url(query)).await
+    })
+    .await
+}
+
+async fn discover<'a, F: Future<Output = AnyResult<Vec<Article>>>>(
+    queries: impl Iterator<Item = &'a str>,
+    search: impl Fn(&'a str) -> F,
+) -> AnyResult<Vec<Article>> {
+    merge_feeds(collect_ordered(queries.map(search), 4).await)
 }
 
 fn merge_feeds(
@@ -238,13 +287,53 @@ struct FetchedArticle {
     snippet: Option<String>,
 }
 
+#[derive(Debug)]
+struct HttpStatus {
+    status: reqwest::StatusCode,
+    retry_after: Option<Duration>,
+}
+
+impl std::fmt::Display for HttpStatus {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "HTTP status {}", self.status)
+    }
+}
+
+impl std::error::Error for HttpStatus {}
+
+fn is_transient_download_error(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<HttpStatus>()
+        .is_some_and(|status| status.status.is_server_error())
+        || error.chain().any(|cause| {
+            cause.downcast_ref::<reqwest::Error>().is_some_and(|error| {
+                error.is_timeout()
+                    || error
+                        .status()
+                        .is_some_and(|status| status.is_server_error())
+            })
+        })
+}
+
+fn should_retry_download(attempt: usize, error: &anyhow::Error) -> bool {
+    attempt == 0 && is_transient_download_error(error)
+}
+
 async fn download(client: &reqwest::Client, url: &str) -> AnyResult<(String, Vec<u8>)> {
-    let mut response = client
-        .get(url)
-        .send()
-        .await
-        .context("news request")?
-        .error_for_status()?;
+    let mut response = client.get(url).send().await.context("news request")?;
+    if !response.status().is_success() {
+        let status = response.status();
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+            .map(Duration::from_secs);
+        anyhow::bail!(HttpStatus {
+            status,
+            retry_after
+        });
+    }
     if response
         .content_length()
         .is_some_and(|n| n > MAX_ARTICLE_BYTES)
@@ -262,8 +351,57 @@ async fn download(client: &reqwest::Client, url: &str) -> AnyResult<(String, Vec
     Ok((response.url().to_string(), bytes))
 }
 
-async fn fetch_article(client: &reqwest::Client, url: &str) -> AnyResult<FetchedArticle> {
-    let (final_url, bytes) = download(client, url).await.context("download article")?;
+type Cooldowns = Mutex<HashMap<String, Instant>>;
+
+async fn fetch_article(
+    client: &reqwest::Client,
+    host: &str,
+    url: &str,
+    global: &Semaphore,
+    cooldowns: &Cooldowns,
+) -> AnyResult<FetchedArticle> {
+    let mut attempt = 0;
+    let (final_url, bytes) = loop {
+        let permit = global
+            .acquire()
+            .await
+            .context("global download limiter closed")?;
+        // Preserve the RSS fallback instead of holding up the run on a busy host.
+        if cooldowns
+            .lock()
+            .await
+            .get(host)
+            .is_some_and(|until| *until > Instant::now())
+        {
+            anyhow::bail!("publisher rate limit cooldown");
+        }
+        let result = download(client, url).await;
+        if let Err(error) = &result
+            && let Some(status) = error.downcast_ref::<HttpStatus>()
+            && status.status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        {
+            let delay = status
+                .retry_after
+                .unwrap_or(Duration::from_secs(30))
+                .min(Duration::from_hours(24));
+            let until = Instant::now() + delay;
+            cooldowns
+                .lock()
+                .await
+                .entry(host.to_owned())
+                .and_modify(|old| *old = (*old).max(until))
+                .or_insert(until);
+        }
+        drop(permit);
+        match result {
+            Ok(value) => break value,
+            Err(error) if should_retry_download(attempt, &error) => {
+                attempt += 1;
+                sleep(Duration::from_millis(250)).await;
+            }
+            Err(error) => return Err(error).context("download article"),
+        }
+    };
     let snippet = tokio::task::spawn_blocking(move || {
         let text = String::from_utf8_lossy(&bytes);
         extract_snippet(&text)
@@ -273,8 +411,23 @@ async fn fetch_article(client: &reqwest::Client, url: &str) -> AnyResult<Fetched
     Ok(FetchedArticle { final_url, snippet })
 }
 
-/// RSS descriptions that only repeat the headline give the extractor nothing
-/// beyond the title, which produces records with no area or concrete findings.
+async fn run_host_groups<T, R, F, Fut>(groups: Vec<(String, Vec<T>)>, fetch: F) -> Vec<R>
+where
+    F: Fn(String, T) -> Fut,
+    Fut: Future<Output = R>,
+{
+    let workers = groups.into_iter().map(|(host, items)| {
+        let jobs = items.into_iter().map(move |item| (host.clone(), item));
+        collect_ordered(jobs.map(|(host, item)| fetch(host, item)), HOST_DOWNLOADS)
+    });
+    futures_util::future::join_all(workers)
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+// Require evidence beyond a repeated headline.
 fn fallback_snippet(item: &Article) -> Option<String> {
     let snippet = item.snippet.as_deref()?.trim();
     let beyond_title = snippet
@@ -299,32 +452,116 @@ pub async fn enrich(
     client: &reqwest::Client,
     items: Vec<Article>,
     seen: HashSet<String, impl BuildHasher>,
-) -> AnyResult<Vec<Article>> {
+) -> AnyResult<EnrichmentReport> {
     let items = select_for_enrichment(items, &seen, MAX_ITEMS);
-    let jobs = items.into_iter().map(|item| async move {
-        let result = fetch_article(client, &item.url).await;
+    let selected = items.len();
+    let order: HashMap<_, _> = items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| (item.url.clone(), index))
+        .collect();
+    let groups = group_by_host(items);
+    let global = &Semaphore::new(GLOBAL_DOWNLOADS);
+    let cooldowns = &Mutex::new(HashMap::new());
+    let deadline = tokio::time::Instant::now() + ENRICHMENT_BUDGET;
+    let mut results = run_host_groups(groups, |host, item| async move {
+        let result = within_budget(
+            deadline,
+            fetch_article(client, &host, &item.url, global, cooldowns),
+        )
+        .await;
         (item, result)
-    });
-    let results = collect_ordered(jobs, 8).await;
-    collect_articles(results, seen)
+    })
+    .await;
+    results.sort_by_key(|(item, _)| order.get(&item.url).copied().unwrap_or(usize::MAX));
+    collect_articles_report(results, seen, selected)
 }
 
+async fn within_budget<T>(
+    deadline: tokio::time::Instant,
+    fetch: impl Future<Output = AnyResult<T>>,
+) -> AnyResult<T> {
+    // An expired timeout can still poll its future once. Avoid dispatching queued requests.
+    anyhow::ensure!(
+        tokio::time::Instant::now() < deadline,
+        "article budget exhausted"
+    );
+    tokio::time::timeout_at(deadline, fetch)
+        .await
+        .context("article budget exhausted")?
+}
+
+fn group_by_host(items: Vec<Article>) -> Vec<(String, Vec<Article>)> {
+    let mut groups: Vec<(String, Vec<Article>)> = Vec::new();
+    for item in items {
+        let host = reqwest::Url::parse(&item.url)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .unwrap_or_else(|| item.url.clone());
+        if let Some((_, group)) = groups.iter_mut().find(|(name, _)| *name == host) {
+            group.push(item);
+        } else {
+            groups.push((host, vec![item]));
+        }
+    }
+    groups
+}
+
+#[cfg(test)]
 fn collect_articles(
     results: impl IntoIterator<Item = (Article, AnyResult<FetchedArticle>)>,
-    mut seen: HashSet<String, impl BuildHasher>,
+    seen: HashSet<String, impl BuildHasher>,
 ) -> AnyResult<Vec<Article>> {
+    Ok(collect_articles_report(results, seen, 0)?.articles)
+}
+
+fn collect_articles_report(
+    results: impl IntoIterator<Item = (Article, AnyResult<FetchedArticle>)>,
+    mut seen: HashSet<String, impl BuildHasher>,
+    selected: usize,
+) -> AnyResult<EnrichmentReport> {
     let mut out = Vec::new();
-    let mut unreadable = 0;
+    let mut metrics = EnrichmentMetrics {
+        selected,
+        ..EnrichmentMetrics::default()
+    };
+    let mut outcomes = Vec::new();
     for (item, res) in results {
-        let fetched = res
-            .inspect_err(|error| warn!(url = %item.url, %error, "article fetch failed"))
-            .ok();
-        let (url, snippet) = canonical(&item, fetched);
+        let (url, snippet, failure, publisher_text) = match res {
+            Ok(fetched) => {
+                metrics.successful_downloads += 1;
+                let publisher_text = fetched.snippet.is_some();
+                let (url, snippet) = canonical(&item, Some(fetched));
+                (url, snippet, None, publisher_text)
+            }
+            Err(error) => {
+                metrics.status_or_transport_failures += 1;
+                let fallback = canonical(&item, None);
+                warn!(url = %item.url, error = %format_args!("{error:#}"), rss_fallback = fallback.1.is_some(), "article fetch failed");
+                (fallback.0, fallback.1, Some(format!("{error:#}")), false)
+            }
+        };
+        let source = if snippet.is_some() {
+            if publisher_text {
+                TextSource::Publisher
+            } else {
+                metrics.rss_rescues += 1;
+                TextSource::Rss
+            }
+        } else {
+            TextSource::Unavailable
+        };
+        outcomes.push(ArticleOutcome {
+            url: item.url.clone(),
+            canonical_url: url.clone(),
+            text_source: source,
+            failure,
+        });
         if seen.contains(&url) {
             continue;
         }
         if snippet.is_none() {
-            unreadable += 1;
+            metrics.unreadable += 1;
             warn!("skipping headline-only article ({})", item.url);
             continue;
         }
@@ -336,11 +573,16 @@ fn collect_articles(
         });
     }
     anyhow::ensure!(
-        unreadable == 0 || !out.is_empty(),
-        "no usable article text for {unreadable} unseen stories"
+        metrics.unreadable == 0 || !out.is_empty(),
+        "no usable article text for {} unseen stories",
+        metrics.unreadable
     );
     out.sort_by_key(|item| Reverse(item.published));
-    Ok(out)
+    Ok(EnrichmentReport {
+        articles: out,
+        metrics,
+        outcomes,
+    })
 }
 
 #[cfg(test)]

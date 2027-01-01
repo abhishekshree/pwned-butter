@@ -1,7 +1,8 @@
 #![allow(clippy::expect_used)]
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
+use std::sync::{Arc, Mutex};
 use std::time::Duration as StdDuration;
 
 use jiff::Timestamp;
@@ -9,8 +10,10 @@ use tokio::sync::Notify;
 use tokio::time::timeout;
 
 use super::{
-    FetchedArticle, article_url, canonical, collect_ordered, description_snippet, extract_snippet,
-    fallback_snippet, merge_feeds, parse_feed, select_for_enrichment,
+    FetchedArticle, HttpStatus, TextSource, article_url, canonical, collect_articles_report,
+    collect_ordered, description_snippet, extract_snippet, fallback_snippet, group_by_host,
+    is_transient_download_error, merge_feeds, parse_feed, run_host_groups, select_for_enrichment,
+    should_retry_download,
 };
 use crate::models::Article;
 
@@ -254,6 +257,133 @@ fn failed_downloads_are_distinct_from_an_already_seen_feed() {
 }
 
 #[test]
+fn report_counts_rss_rescue_and_unreadable_downloads() -> anyhow::Result<()> {
+    let article = |url: &str, snippet: Option<&str>| Article {
+        title: "Mumbai FDA update".into(),
+        url: url.into(),
+        published: None,
+        source: None,
+        snippet: snippet.map(str::to_owned),
+    };
+    let report = collect_articles_report(
+        vec![
+            (
+                article(
+                    "https://example.test/rescued",
+                    Some("Inspectors found pests in storage and ordered an immediate closure."),
+                ),
+                Err(anyhow::anyhow!("blocked")),
+            ),
+            (
+                article("https://example.test/unreadable", None),
+                Err(anyhow::anyhow!("timeout")),
+            ),
+        ],
+        HashSet::new(),
+        2,
+    )?;
+    assert_eq!(report.metrics.selected, 2);
+    assert_eq!(report.metrics.status_or_transport_failures, 2);
+    assert_eq!(report.metrics.rss_rescues, 1);
+    assert_eq!(report.metrics.unreadable, 1);
+    assert_eq!(report.articles.len(), 1);
+    assert_eq!(report.outcomes[0].text_source, TextSource::Rss);
+    assert_eq!(report.outcomes[1].text_source, TextSource::Unavailable);
+    assert!(
+        report
+            .outcomes
+            .iter()
+            .all(|outcome| outcome.failure.is_some())
+    );
+    Ok(())
+}
+
+#[test]
+fn host_groups_keep_mixed_publishers_independent() {
+    let items = [
+        "https://busy.test/1",
+        "https://busy.test/2",
+        "https://other.test/1",
+        "https://busy.test/3",
+        "https://other.test/2",
+    ]
+    .into_iter()
+    .map(|url| feed_item(url, url))
+    .collect();
+    let groups = group_by_host(items);
+    assert_eq!(
+        groups
+            .iter()
+            .map(|(host, items)| (host.as_str(), items.len()))
+            .collect::<Vec<_>>(),
+        [("busy.test", 3), ("other.test", 2)]
+    );
+}
+
+#[tokio::test]
+async fn host_workers_cap_each_publisher_and_let_other_hosts_run() -> anyhow::Result<()> {
+    let groups = vec![
+        ("busy.test".into(), vec![1, 2, 3, 4, 5]),
+        ("other.test".into(), vec![6, 7, 8]),
+    ];
+    let active = Arc::new(Mutex::new(HashMap::<String, usize>::new()));
+    let peak = Arc::new(Mutex::new(HashMap::<String, usize>::new()));
+    let fetch = {
+        let active = Arc::clone(&active);
+        let peak = Arc::clone(&peak);
+        move |host: String, item: usize| {
+            let active = Arc::clone(&active);
+            let peak = Arc::clone(&peak);
+            async move {
+                {
+                    let mut counts = active.lock().expect("active counters lock");
+                    let count = counts.entry(host.clone()).or_default();
+                    *count += 1;
+                    let now = *count;
+                    drop(counts);
+                    let mut peaks = peak.lock().expect("peak counters lock");
+                    peaks
+                        .entry(host.clone())
+                        .and_modify(|value| *value = (*value).max(now))
+                        .or_insert(now);
+                }
+                tokio::time::sleep(StdDuration::from_millis(5)).await;
+                *active
+                    .lock()
+                    .expect("active counters lock")
+                    .get_mut(&host)
+                    .expect("host has active counter") -= 1;
+                item
+            }
+        }
+    };
+    let mut results = run_host_groups(groups, fetch).await;
+    results.sort_unstable();
+    assert_eq!(results, [1, 2, 3, 4, 5, 6, 7, 8]);
+    let peaks = peak.lock().expect("peak counters lock");
+    assert_eq!(peaks.get("busy.test"), Some(&2));
+    assert_eq!(peaks.get("other.test"), Some(&2));
+    Ok(())
+}
+
+#[test]
+fn transient_status_classification_retries_only_server_errors() {
+    let server = anyhow::Error::new(HttpStatus {
+        status: reqwest::StatusCode::SERVICE_UNAVAILABLE,
+        retry_after: None,
+    });
+    let blocked = anyhow::Error::new(HttpStatus {
+        status: reqwest::StatusCode::TOO_MANY_REQUESTS,
+        retry_after: Some(StdDuration::from_secs(1)),
+    });
+    assert!(is_transient_download_error(&server));
+    assert!(!is_transient_download_error(&blocked));
+    assert!(should_retry_download(0, &server));
+    assert!(!should_retry_download(1, &server));
+    assert!(!should_retry_download(0, &blocked));
+}
+
+#[test]
 fn ranking_counts_distinct_signals_in_article_text() {
     for (title, snippet, score) in [
         ("Licence suspended", "Restaurants SEALED, sealed again", 7),
@@ -352,4 +482,16 @@ fn merge_feeds_keeps_successful_queries_when_another_fails() -> anyhow::Result<(
 #[test]
 fn merge_feeds_fails_when_every_query_is_empty_or_failed() {
     assert!(merge_feeds([Err(anyhow::anyhow!("timeout")), Ok(Vec::new())]).is_err());
+}
+
+#[tokio::test]
+async fn expired_budget_never_starts_queued_downloads() {
+    let started = std::cell::Cell::new(false);
+    let result = super::within_budget(tokio::time::Instant::now(), async {
+        started.set(true);
+        Ok(())
+    })
+    .await;
+    assert!(result.is_err());
+    assert!(!started.get());
 }

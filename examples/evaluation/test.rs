@@ -8,6 +8,7 @@ fn corpus() -> Corpus {
 
 fn empty_predictions(corpus: &Corpus) -> Predictions {
     Predictions {
+        unfinished_case_ids: Vec::new(),
         cases: corpus
             .cases
             .iter()
@@ -24,6 +25,7 @@ fn empty_predictions(corpus: &Corpus) -> Predictions {
 fn labelled_actions_pass_candidate_validation_and_score_as_perfect_predictions() {
     let corpus = corpus();
     let predictions = Predictions {
+        unfinished_case_ids: Vec::new(),
         cases: corpus
             .cases
             .iter()
@@ -53,6 +55,30 @@ fn empty_model_output_counts_labelled_actions_as_missed() {
     assert_eq!(result["actionExtraction"]["truePositive"], 0);
     assert_eq!(result["actionExtraction"]["falseNegative"], 14);
     assert_eq!(result["triage"]["falseNegative"], 4);
+}
+
+#[test]
+fn unfinished_case_is_excluded_from_scoring() {
+    let corpus = corpus();
+    let predictions = Predictions {
+        unfinished_case_ids: vec![corpus.cases[0].id.clone()],
+        cases: corpus
+            .cases
+            .iter()
+            .map(|case| Prediction {
+                case_id: case.id.clone(),
+                triaged: !case.expected.is_empty(),
+                actions: case.expected.clone(),
+            })
+            .collect(),
+    };
+
+    let result = evaluate(&corpus, &predictions).expect("unfinished case should be excluded");
+    assert_eq!(result["actionExtraction"]["truePositive"], 13);
+    assert_eq!(result["actionExtraction"]["falseNegative"], 0);
+    assert_eq!(result["triage"]["truePositive"], 3);
+    assert_eq!(result["cases"][0]["processed"], false);
+    assert_eq!(result["unfinishedCaseIds"][0], corpus.cases[0].id);
 }
 
 #[test]
