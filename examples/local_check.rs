@@ -15,7 +15,7 @@ use fda_mumbai_tracker::report::{RunMetrics, RunReport};
 use reqwest::Response;
 use serde::{Deserialize, Serialize};
 
-const FIXTURE_VERSION: &str = "evaluation-cases-v1";
+const FIXTURE_VERSION: &str = "evaluation-cases-v2";
 
 #[derive(Deserialize)]
 struct Corpus {

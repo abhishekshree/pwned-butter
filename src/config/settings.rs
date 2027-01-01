@@ -21,8 +21,8 @@ pub fn database_url() -> AnyResult<SecretString> {
 
 impl Llm {
     pub fn from_env() -> AnyResult<Self> {
-        let model = var("GROQ_MODEL").unwrap_or_else(|_| QWEN.into());
-        let fallbacks = var("GROQ_FALLBACKS").unwrap_or_else(|_| GPT_OSS.into());
+        let model = var("GROQ_MODEL").unwrap_or_else(|_| GPT_OSS.into());
+        let fallbacks = var("GROQ_FALLBACKS").unwrap_or_default();
         Ok(Self {
             key: secret("GROQ_API_KEY")?,
             model: non_empty("GROQ_MODEL", model)?,

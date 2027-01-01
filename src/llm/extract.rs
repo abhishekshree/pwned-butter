@@ -135,6 +135,14 @@ fn attach_sources<'a>(
 
 impl RunReport {
     fn record(&mut self, chunk: &[&Article], batch: Vec<(&Article, LlmAction)>) {
+        self.metrics.selected_without_actions += chunk
+            .iter()
+            .filter(|article| {
+                !batch
+                    .iter()
+                    .any(|(action_article, _)| action_article.url == article.url)
+            })
+            .count();
         let mut retry = Vec::new();
         for (article, action) in batch {
             match Candidate::try_new(action, article) {

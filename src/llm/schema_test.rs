@@ -8,55 +8,43 @@ fn valid_action() -> Value {
     json!({
         "sourceIndex": 0,
         "establishment": "Sample Cafe",
-        "area": null,
         "city": "Mumbai",
-        "brand": null,
-        "operator": null,
-        "outletType": "restaurant",
         "actionType": "inspection",
         "actionDate": "2026-08-11",
-        "violations": ["unlabelled food"],
-        "complianceScore": null,
-        "fssaiNumber": null,
-        "details": "Inspectors found unlabelled food at the outlet.",
-        "platforms": []
+        "details": "Inspectors found unlabelled food at the outlet."
     })
 }
 
 #[test]
-fn schemas_require_closed_objects_and_full_action_shape() {
+fn extraction_schema_requires_only_supported_action_fields() {
     let extraction = extraction();
     assert_eq!(extraction["additionalProperties"], false);
     assert_eq!(extraction["required"], json!(["actions"]));
     let action = &extraction["properties"]["actions"]["items"];
     assert_eq!(action["additionalProperties"], false);
-    let fields = valid_action();
-    let required = action["required"].as_array().unwrap();
-    assert_eq!(required.len(), fields.as_object().unwrap().len());
-    for field in required {
-        assert!(
-            fields.get(field.as_str().unwrap()).is_some(),
-            "unexpected schema field {field}"
-        );
-    }
+    assert_eq!(
+        action["required"],
+        json!([
+            "actionDate",
+            "actionType",
+            "city",
+            "details",
+            "establishment",
+            "sourceIndex"
+        ])
+    );
+    assert_eq!(action["properties"].as_object().unwrap().len(), 6);
+    assert_eq!(action["properties"]["details"]["minLength"], 20);
+    assert_eq!(
+        action["properties"]["city"]["enum"],
+        json!(CoveredCity::VARIANTS)
+    );
     assert!(
         action["properties"]["actionType"]["enum"]
             .as_array()
             .unwrap()
             .contains(&json!("improvement_notice"))
     );
-    assert!(
-        action["properties"]["outletType"]["anyOf"][0]["enum"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("cloud_kitchen"))
-    );
-    assert_eq!(
-        action["properties"]["violations"]["items"]["type"],
-        "string"
-    );
-    assert_eq!(action["properties"]["platforms"]["items"]["type"], "string");
-
     let triage = triage();
     assert_eq!(triage["additionalProperties"], false);
     assert_eq!(triage["required"], json!(["indices"]));

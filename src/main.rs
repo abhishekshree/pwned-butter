@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result as AnyResult};
 use jiff::{SignedDuration, Timestamp};
 use reqwest::Client as HttpClient;
-use tracing::info;
+use tracing::{info, warn};
 
 use fda_mumbai_tracker::config::{Llm, database_url};
 use fda_mumbai_tracker::llm::Client as InferenceClient;
@@ -68,6 +68,14 @@ async fn main() -> AnyResult<()> {
         }
     };
     db::finish_run(&pool, run_id, &report, &llm.model).await?;
+    if report.zero_candidate_warning() {
+        warn!(
+            selected = report.metrics.selected,
+            rejected = report.metrics.rejected,
+            selected_without_actions = report.metrics.selected_without_actions,
+            "many sources selected but no validated actions produced"
+        );
+    }
     let mut summary = report.to_details();
     summary["articles_seen"] = serde_json::json!(report.articles_seen);
     summary["articles_new"] = serde_json::json!(report.articles_new);

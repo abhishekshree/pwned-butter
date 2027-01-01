@@ -201,6 +201,41 @@ async fn invalid_or_oversized_triage_never_marks_an_article_seen() {
 }
 
 #[tokio::test]
+async fn successful_empty_action_responses_count_sources_and_flag_large_zero_candidate_runs() {
+    let items: Vec<_> = (0..20)
+        .map(|index| article(&format!("item{index}")))
+        .collect();
+    let mut replies = vec![completion(
+        r#"{"indices":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]}"#,
+    )];
+    replies.extend((0..5).map(|_| completion(r#"{"actions":[]}"#)));
+    let report = replay(&items, replies).await;
+
+    assert_eq!(report.metrics.selected, 20);
+    assert_eq!(report.metrics.selected_without_actions, 20);
+    assert!(report.candidates.is_empty());
+    assert!(report.zero_candidate_warning());
+    assert_eq!(report.to_details()["zero_candidate_warning"], true);
+    assert!(!report.degraded());
+}
+
+#[tokio::test]
+async fn failed_extraction_does_not_count_sources_without_raw_actions() {
+    let report = replay(
+        &[article("selected")],
+        [
+            completion(r#"{"indices":[0]}"#),
+            status(StatusCode::BAD_REQUEST),
+        ],
+    )
+    .await;
+
+    assert_eq!(report.metrics.extraction_failures, 1);
+    assert_eq!(report.metrics.selected_without_actions, 0);
+    assert!(report.degraded());
+}
+
+#[tokio::test]
 async fn incomplete_records_retry_their_sources_and_keep_valid_candidates() {
     let items = [article("source"), article("excluded"), article("no-city")];
     let actions = r#"{"actions":[

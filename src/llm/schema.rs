@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use strum::VariantNames;
 
-use crate::models::{ActionType, CoveredCity, LlmAction, OutletType};
+use crate::models::{ActionType, CoveredCity, LlmAction};
 
 // Groq strict mode requires every property, even when its value can be null.
 fn object(properties: &Value) -> Value {
@@ -16,23 +16,13 @@ fn object(properties: &Value) -> Value {
 }
 
 pub fn extraction() -> Value {
-    let nullable = json!({"anyOf": [{"type": "string"}, {"type": "null"}]});
-    let strings = json!({"type":"array","items":{"type":"string"}});
     let action = object(&json!({
         "sourceIndex": {"type": "integer", "minimum": 0},
         "establishment": {"type":"string"},
-        "area": nullable,
-        "city": {"anyOf":[{"type":"string","enum":CoveredCity::VARIANTS},{"type":"null"}]},
-        "brand": nullable,
-        "operator": nullable,
-        "outletType": {"anyOf":[{"type":"string","enum":OutletType::VARIANTS},{"type":"null"}]},
+        "city": {"type":"string","enum":CoveredCity::VARIANTS},
         "actionType": {"type":"string","enum":ActionType::VARIANTS},
         "actionDate": {"type":"string"},
-        "violations": strings,
-        "complianceScore": {"anyOf":[{"type":"integer","minimum":0,"maximum":100},{"type":"null"}]},
-        "fssaiNumber": nullable,
-        "details": {"type":"string"},
-        "platforms": strings
+        "details": {"type":"string","minLength":20}
     }));
     object(&json!({"actions":{"type":"array","items":action}}))
 }

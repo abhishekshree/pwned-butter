@@ -13,7 +13,7 @@ cargo run --bin migrate
 cargo run --release
 ```
 
-The [dashboard](web/README.md) reads from Neon. To change the default Qwen and GPT-OSS order, set `GROQ_MODEL` and comma-separated `GROQ_FALLBACKS`. Check [Groq limits](https://console.groq.com/docs/rate-limits) first.
+The [dashboard](web/README.md) reads from Neon. GPT-OSS is the default. Set `GROQ_MODEL` and optional comma-separated `GROQ_FALLBACKS` to override it. Qwen inferred unsupported dates in [local checks](docs/evaluation.md), so fallback is opt-in. Check [Groq limits](https://console.groq.com/docs/rate-limits) first.
 
 ## Offline inference check
 

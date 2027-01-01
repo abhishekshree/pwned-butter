@@ -7,6 +7,7 @@ pub struct RunMetrics {
     pub triage_calls: usize,
     pub extraction_calls: usize,
     pub selected: usize,
+    pub selected_without_actions: usize,
     pub fallbacks: usize,
     pub retries: usize,
     pub attempts: usize,
@@ -61,6 +62,11 @@ impl RunReport {
         self.metrics.triage_failures + self.metrics.extraction_failures > 0
     }
 
+    #[must_use]
+    pub const fn zero_candidate_warning(&self) -> bool {
+        self.metrics.selected >= 20 && self.candidates.is_empty()
+    }
+
     /// One representation of a run's metrics for the `fetch_runs.details` column.
     #[must_use]
     pub fn to_details(&self) -> Value {
@@ -68,6 +74,7 @@ impl RunReport {
         details["processed_urls"] = json!(self.processed_urls);
         details["actions_skipped"] = json!(self.actions_skipped);
         details["degraded"] = json!(self.degraded());
+        details["zero_candidate_warning"] = json!(self.zero_candidate_warning());
         if !self.web_metrics.is_null() {
             details["web"] = self.web_metrics.clone();
         }

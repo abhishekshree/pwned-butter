@@ -1,8 +1,8 @@
 # Local plan for free inference and web access
 
-Implemented and tested locally on 2027-01-01. Keep deployment on hold. The transport completed the fixtures, but extraction missed most expected actions. No database, workflow or production credential changes were needed.
+The scraper now defaults to GPT-OSS with fallback disabled. Two local runs on the [revised cases](../evaluation.md) each found all four expected actions with no extras. The original cases below used different labels. Check the daily scrape summary for deferred work and empty results. Production accuracy and free-tier throughput remain unverified.
 
-## Local results
+## Original results before the [extraction changes](extraction-accuracy.md)
 
 The seven fixtures contain four positive articles and 14 expected actions. Both final runs selected all four positives and one irrelevant article. Each made three requests, completed all seven cases and saw no 429s. That sample cannot establish daily throughput.
 
@@ -10,7 +10,7 @@ The seven fixtures contain four positive articles and 14 expected actions. Both 
 - GPT-OSS alone left four cases unfinished in the baseline. The final run extracted two correct actions with no false positives, using 2,948 input and 860 output tokens. The incomplete baseline prevents a direct recall comparison.
 - The separate live web check found 175 URLs. All five sampled pages downloaded. The Hindu and Mathrubhumi supplied publisher text. Both MSN pages and Rediff used RSS. This does not verify access to the originally failing publishers.
 
-The router accepts a schema-valid empty array because irrelevant articles are legitimate. An automatic retry on every empty array would spend quota on true negatives. Keep prompts and defaults unchanged for this comparison. Evaluate single-source versus batched extraction on a larger fixed corpus before deployment, especially for roundups. Local artifacts are under `target/local-check/` with the prefixes `before`, `final`, `final-gpt` and `final-web`.
+The router accepts a schema-valid empty array because irrelevant articles are legitimate. An automatic retry on every empty array would spend quota on true negatives. The original comparison held prompts and defaults fixed. Local artifacts are under `target/local-check/` with the prefixes `before`, `final`, `final-gpt` and `final-web`.
 
 ## Decision
 
@@ -161,6 +161,6 @@ Check run status, details, inserted actions and retry eligibility. Repeat with f
 
 ## Review and rollout boundary
 
-Stop after local comparison and share the sanitized before/after report. No deployment, credential changes, repository split or new vendor signup in this plan. If a regression appears, keep the scheduled version unchanged and isolate the failing step with replay fixtures. The design requires no schema rollback.
+The original local comparison ended before rollout. If a regression appears, isolate the failing step with replay fixtures. The design requires no schema rollback.
 
 A second hosted adapter becomes worthwhile when measured work remains deferred or a second implementation is needed to validate portability. Before enabling it, verify recurring free access, provider-enforced zero spend, terms for submitted news text, strict schema support, rate-limit semantics and local quality on the same cases. If none qualifies, retain Groq with bounded deferral. Revisit extraction into a separate crate only after a second real consumer can use it without importing Pwned Butter's article or database types.

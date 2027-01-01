@@ -19,6 +19,14 @@ struct Case {
     id: String,
     article: Article,
     expected: Vec<LlmAction>,
+    triage: TriageLabel,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum TriageLabel {
+    Eligible,
+    Irrelevant,
 }
 
 #[derive(Debug, Deserialize)]
@@ -126,7 +134,7 @@ fn evaluate(corpus: &Corpus, predictions: &Predictions) -> AnyResult<serde_json:
             })
             .collect::<AnyResult<Vec<_>>>()
             .with_context(|| format!("invalid gold label in {}", case.id))?;
-        let selected = !expected.is_empty();
+        let selected = case.triage == TriageLabel::Eligible;
         if selected && prediction.triaged {
             triage_counts.true_positive += 1;
         } else if selected {

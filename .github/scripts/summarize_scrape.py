@@ -25,6 +25,10 @@ def describe(run):
         yield (f"Records from {sources} had missing or invalid details. "
                "Search the log for `retrying incomplete record` to see why.")
 
+    if run["zero_candidate_warning"]:
+        yield (f"{run['selected']} articles were flagged, but none produced a validated action record. "
+               "Check the empty results, rejected records and failed batches below.")
+
     seen, screened, selected = run["articles_seen"], run["articles_new"], run["selected"]
     if not screened:
         yield f"No new articles were available to check among the {count(seen, 'feed result')}."
@@ -34,7 +38,7 @@ def describe(run):
             yield f"{coverage} It flagged {selected} for possible food safety actions or reopenings."
         else:
             yield f"{coverage} None appeared to cover food safety actions or reopenings."
-        if selected and not run["candidates"] and not run["rejected"]:
+        if selected and not run["candidates"] and not run["rejected"] and not run["zero_candidate_warning"]:
             yield "Those articles yielded no action records."
 
     if run["actions_skipped"]:
@@ -47,7 +51,8 @@ DETAILS = """<details>
 <summary>Processing counts, model usage and timings</summary>
 
 - Articles from feeds: {articles_seen}. Sent for screening: {articles_new}. Flagged for review: {selected}.
-- Records that passed validation: {candidates}. Already recorded: {actions_skipped}.
+- Records that passed validation: {candidates}. Rejected: {rejected}. Already recorded: {actions_skipped}.
+- Sources with no raw actions in successful extraction: {selected_without_actions}.
 - Failed batches during screening: {triage_failures}. During extraction: {extraction_failures}.
 - Model calls: {calls}. Input tokens: {input_tokens}. Output tokens: {output_tokens}.
 - Retries: {retries}. Fallbacks: {fallbacks}. Split batches: {splits}.
@@ -77,5 +82,7 @@ with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
 
 if run["degraded"]:
     print("::error title=Incomplete scrape::Some articles could not be processed.")
+if run["zero_candidate_warning"]:
+    print("::warning title=No validated actions::At least 20 articles were selected, but no action records passed validation.")
 if run["retry_urls"]:
     print("::warning title=Incomplete records::See the scrape log for validation errors.")
